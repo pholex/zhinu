@@ -186,10 +186,10 @@ class TestRichSink(unittest.TestCase):
         self.assertNotIn("ps aux", out)
         #  模型没写目的：落盘行还是命令本身
         sink, buffer = self.build()
-        sink.emit(ToolPending("bash", {"command": "ls"}))
+        sink.emit(ToolPending("bash", {"command": "make build"}))
         sink.emit(ToolCompleted("bash", output="exit_status: 0\nstdout:\nx", ok=True, seconds=0.1))
         sink.interrupt()
-        self.assertIn("● bash ls · 0.1s", buffer.getvalue())
+        self.assertIn("● bash make build · 0.1s", buffer.getvalue())
 
     def test_bash_with_nonzero_exit_pops_out_with_its_command_and_result(self) -> None:
         from xiaoyu.events import ToolCompleted, ToolPending
@@ -205,6 +205,61 @@ class TestRichSink(unittest.TestCase):
         self.assertIn("⎿ exit_status: 1", out)
         self.assertNotIn("×", out)
         self.assertLess(out.index("查调试端口"), out.index("● bash false"))
+
+    def test_read_like_bash_commands_count_as_read_only_exploration(self) -> None:
+        from xiaoyu.events import ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        ok = "exit_status: 0\nstdout:\nx"
+        for command in ("ls docs", "cat a.md | grep 发版", "rg -n TODO ."):
+            sink.emit(ToolPending("bash", {"command": command}, "看一眼"))
+            sink.emit(ToolCompleted("bash", output=ok, ok=True, seconds=0.1))
+        sink.emit(ToolPending("grep", {"pattern": "x"}))
+        sink.emit(ToolCompleted("grep", output="命中", ok=True, seconds=0.01))
+        sink.interrupt()
+        out = buffer.getvalue()
+        #  和内置只读工具记进同一个计数，不占 bash 的数
+        self.assertIn("⎿ 列目录 ×1 · 搜索 ×3", out)
+        self.assertNotIn("bash", out)
+        sink.replay_folded()
+        self.assertIn("● bash cat a.md | grep 发版 · 0.1s", buffer.getvalue())
+
+    def test_git_operations_are_named_instead_of_counted(self) -> None:
+        from xiaoyu.events import ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        steps = (
+            ("make test", "exit_status: 0\nstdout:\nOK"),
+            ("git commit -q -m x", "exit_status: 0\nstdout:\n[feat/x 05744c8] x"),
+            ("git push origin feat/x", "exit_status: 0\nstderr:\n * [new branch]  feat/x -> feat/x"),
+        )
+        for command, output in steps:
+            sink.emit(ToolPending("bash", {"command": command}))
+            sink.emit(ToolCompleted("bash", output=output, ok=True, seconds=0.1))
+        sink.interrupt()
+        self.assertIn("● bash ×1 · 提交 05744c8 · 推送到 feat/x", buffer.getvalue())
+
+    def test_running_line_carries_what_the_fold_has_gathered(self) -> None:
+        from xiaoyu.events import RequestStarted, ToolCompleted, ToolPending, ToolRunning
+
+        from rich.console import Console
+
+        from xiaoyu.tui import RichSink
+
+        #  活区只在真终端上开
+        sink = RichSink(Console(file=io.StringIO(), force_terminal=True, width=120))
+        self.addCleanup(sink.interrupt)
+        seen: list[object] = []
+        sink.activity = seen.append
+        ok = "exit_status: 0\nstdout:\nx"
+        for command in ("ls docs", "make test"):
+            sink.emit(ToolPending("bash", {"command": command}))
+            sink.emit(ToolCompleted("bash", output=ok, ok=True, seconds=0.1))
+        sink.emit(RequestStarted("m"))
+        self.assertIn("列目录 ×1 · bash ×1 › m 思考中", seen[-1].__rich__().plain)
+        sink.emit(ToolPending("bash", {"command": "curl -s localhost"}))
+        sink.emit(ToolRunning("bash", {"command": "curl -s localhost"}))
+        self.assertIn("列目录 ×1 · bash ×1 › bash curl -s localhost 运行中", seen[-1].__rich__().plain)
 
     def test_search_tool_lookups_fold_with_read_only_calls(self) -> None:
         from xiaoyu.events import ToolCompleted, ToolPending

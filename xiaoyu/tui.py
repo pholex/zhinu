@@ -103,7 +103,7 @@ from rich.syntax import Syntax
 from rich.text import Text
 from rich.theme import Theme as RichTheme
 
-from . import attention, command_check, keys, media, midturn, modes, suggest, theme, ui
+from . import attention, command_check, command_digest, keys, media, midturn, modes, suggest, theme, ui
 from .agent import Agent, _CancelledAnswers
 from .config import user_config_dir
 from .errors import auth_hint
@@ -352,6 +352,9 @@ class _RunningLine:
         #  工具自报的进度（tool.progress 事件写入，刷新线程读）：有它就顶掉轮播
         #  提示——"第 3/10 步 · 正在下载"比上手提示更回答"还要等多久"
         self.progress = ""
+        #  折叠组里已经攒下、还没落盘的那些（"搜索 ×2 · bash ×3"）：连着十几步都
+        #  并进折叠组时，scrollback 里一行都没有，活区得说清已经做到哪了
+        self.tally = ""
 
     def __rich__(self) -> Text:
         elapsed = time.monotonic() - self.started
@@ -360,6 +363,7 @@ class _RunningLine:
         #  "到底按什么"；说明文字仍弱化，不和正文抢注意力。弱化色按段上而不是
         #  当整行底色——暗色主题的弱化是 dim，当底色会把强调色也一并压暗
         head = Text.assemble(
+            (f"{self.tally} › " if self.tally else "", "text.secondary"),
             (f"{self.name} {self.verb} · {elapsed:.0f}s · ", "text.secondary"),
             (label, "text.accent"),
             (f" {suffix}" if label else suffix, "text.secondary"),
@@ -391,6 +395,14 @@ class _RunningLine:
 def _fold_group(name: str, args: object) -> str:
     """这次调用成功后并进哪个折叠组：MCP 按 server，bash 命令统一一组；其余返回空串。"""
     return ui.mcp_server(name, args) or ("bash" if name == "bash" else "")
+
+
+def _group_counts(done: list[tuple[str, Text]]) -> list[str]:
+    """折叠组按组名计数后的各段（"bash ×3"、"chrome-devtools ×2"），保持首次出现的顺序。"""
+    counts: dict[str, int] = {}
+    for group, _ in done:
+        counts[group] = counts.get(group, 0) + 1
+    return [f"{group} ×{count}" for group, count in counts.items()]
 
 
 def _foldable_result(name: str, lines: list[str]) -> bool:
@@ -1608,6 +1620,12 @@ class RichSink:
         #  要人确认、被拒绝、出错时先把调用行补打出来，照常单独成行。
         #  调用行写的是实际要执行的东西（命令、参数），落盘行可以换成模型自述的目的
         self._held: tuple[str, Text, Text] | None = None
+        #  还没落笔的那次调用若是 bash，它的命令原文：完成时据此归类（只读探索记进
+        #  读文件 / 搜索 / 列目录，git 操作单列），不占「bash ×N」的计数
+        self._held_command = ""
+        #  折叠组里做成的 git 操作（"提交 abc1234"、"推送到 main"）：和计数同一行落盘。
+        #  这几件事改的是仓库与远端，不该埋在「bash ×N」里
+        self._git_done: list[str] = []
         #  上一行是一条折叠成一行的工具结果：紧跟着的下一次调用不再空行隔开——
         #  连着十几步操作时，空行占掉三分之一的屏幕
         self._tool_tail = False
@@ -1750,23 +1768,26 @@ class RichSink:
                 Text(f"{self.indent}  ⎿ {' · '.join(parts)}", style="text.secondary")
             )
         done, self._mcp_done = self._mcp_done, []
-        if not done:
+        git, self._git_done = self._git_done, []
+        if not done and not git:
             return
         #  MCP 这一行自己起头（和一次普通调用同样的记号），不挂在上一条调用下面：
         #  挂着的话读起来像是上一条调用的结果
-        if len(done) == 1:
+        if len(done) == 1 and not git:
             row = done[0][1]
         else:
-            counts: dict[str, int] = {}
-            for server, _ in done:
-                counts[server] = counts.get(server, 0) + 1
             row = Text.assemble(
                 (f"{self.indent}{TOOL_MARK}", "text.accent"),
-                (" · ".join(f"{server} ×{count}" for server, count in counts.items()), "text.accent"),
+                (" · ".join([*_group_counts(done), *git]), "text.accent"),
             )
         self.truncated = True
         self._print_anchor(row)
         self._tool_tail = True
+
+    def _tally(self) -> str:
+        """折叠组里已经攒下、还没落盘的内容，一行说完；什么都没攒返回空串。"""
+        parts = [f"{_RO_TOOLS[name]} ×{count}" for name, count in self._ro_counts.items()]
+        return " · ".join([*parts, *_group_counts(self._mcp_done), *self._git_done])
 
     def _request_started(self, event: RequestStarted) -> None:
         """等模型的活区指示。补上"请求已发出、还没有任何输出"这段空白——
@@ -1778,9 +1799,9 @@ class RichSink:
         if not self.verbose or not self.console.is_terminal:
             return
         self._stop_status()
-        self._start_status(
-            _RunningLine(event.model, self.request_timeout, verb="思考中", footer=self.live_footer)
-        )
+        line = _RunningLine(event.model, self.request_timeout, verb="思考中", footer=self.live_footer)
+        line.tally = self._tally()
+        self._start_status(line)
 
     def _request_ended(self, event: RequestEnded) -> None:
         #  兜底：正常路径上活区早在首个正文/工具行时就收掉了，这里管的是
@@ -1880,6 +1901,7 @@ class RichSink:
                     (f" {ui.fit(purpose, len(self.indent) + len(label) + 3, self.console.width)}", "text.secondary"),
                 )
             self._held = (server, anchor, row)
+            self._held_command = str(event.args.get("command", "")) if event.name == "bash" else ""
             return
         self._print_anchor(anchor)
 
@@ -1895,6 +1917,7 @@ class RichSink:
         要人确认之前必须调：确认框问的是"这一步"，它上方得先有这一步是什么。
         """
         held, self._held = self._held, None
+        self._held_command = ""
         if held is None:
             return
         self._flush_ro_group()
@@ -1941,6 +1964,7 @@ class RichSink:
             #  调用行没落笔，活区这行就是它唯一露面的地方：写清是哪一步
             name = ui.preview(self._held[1].plain.strip().removeprefix(TOOL_MARK.strip()).strip(), 60)
         line = _RunningLine(name, self._timeout_for(event), footer=self.live_footer)
+        line.tally = self._tally()
         self._running_line = line
         self._start_status(line)
 
@@ -1971,10 +1995,20 @@ class RichSink:
         duration = f" · {event.seconds:.1f}s" if event.seconds >= 0.05 else ""
         if self._held is not None and event.ok and not self.detail and _foldable_result(event.name, lines):
             (server, anchor, row), self._held = self._held, None
-            row.append(duration, style="text.secondary")
-            self._mcp_done.append((server, row))
-            #  留底的锚点用调用行：落盘行写的是目的时，展开详情要能看到跑的是哪条命令
-            self.folded.append((f"{anchor.plain.strip()}{'' if anchor is row else duration}", lines))
+            #  留底的锚点用调用行：落盘行写的是目的或只剩计数时，展开详情要能看到
+            #  跑的是哪条命令
+            self.folded.append((f"{anchor.plain.strip()}{duration}", lines))
+            command, self._held_command = self._held_command, ""
+            git = command_digest.git_ops(command, event.output) if command else []
+            kind = command_digest.read_kind(command) if command and not git else ""
+            if git:
+                self._git_done.extend(git)
+            elif kind:
+                #  cat / grep / ls 这类命令和内置只读工具是同一件事，记进同一个计数
+                self._ro_counts[kind] = self._ro_counts.get(kind, 0) + 1
+            else:
+                row.append(duration, style="text.secondary")
+                self._mcp_done.append((server, row))
             return
         #  出错（或中途开了详情）：不进折叠组，调用行补打出来、结果照常展开
         self.release_held()
