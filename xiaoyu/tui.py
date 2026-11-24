@@ -388,7 +388,18 @@ class _RunningLine:
 
 #  连续的只读探索工具折叠成一行汇总：
 #  coding agent 一半调用是这类，逐条打印会把真正的正文和写操作淹掉
-_RO_TOOLS = {"read_file": "读文件", "grep": "搜索", "list_files": "列目录"}
+def _fold_group(name: str, args: object) -> str:
+    """这次调用成功后并进哪个折叠组：MCP 按 server，bash 命令统一一组；其余返回空串。"""
+    return ui.mcp_server(name, args) or ("bash" if name == "bash" else "")
+
+
+def _foldable_result(name: str, lines: list[str]) -> bool:
+    """成功的调用能不能不留结果行。bash 的非零退出码不算工具出错（ok 仍为真），
+    但那是用户要看的：只有退出码 0 才并进折叠组，其余照常单独成行、带结果。"""
+    return name != "bash" or lines[0].strip() == "exit_status: 0"
+
+
+_RO_TOOLS = {"read_file": "读文件", "grep": "搜索", "list_files": "列目录", "search_tool": "查工具"}
 #  会在 scrollback 里另起一块内容的事件：出现过它们，下一次工具调用前照常空行
 #  工具结果末尾不带信息的行
 _RESULT_TRAILERS = ("", "```", "</untrusted_content>")
@@ -1589,12 +1600,14 @@ class RichSink:
         self._pending_ro = ""
         #  工具行的摘要已经是模型自述的目的：确认前那行「目的：」不再重复
         self._purpose_shown = ""
-        #  折叠组里已成功的 MCP 调用 (server, 调用行)：落盘时只有一条就原样打那一行，
-        #  多条按 server 计数；每条的输出都在留底里
+        #  折叠组里已成功的 MCP 调用与 bash 命令 (组名, 落盘行)：落盘时只有一条就原样
+        #  打那一行，多条按组名计数（MCP 按 server，命令统一记在 bash 名下）；
+        #  每条的输出都在留底里
         self._mcp_done: list[tuple[str, Text]] = []
-        #  正在进行、还没落笔的那次 MCP 调用 (server, 调用行)：成功就并进折叠组；
-        #  要人确认、被拒绝、出错时先把调用行补打出来，照常单独成行
-        self._held: tuple[str, Text] | None = None
+        #  正在进行、还没落笔的那次调用 (组名, 调用行, 落盘行)：成功就并进折叠组；
+        #  要人确认、被拒绝、出错时先把调用行补打出来，照常单独成行。
+        #  调用行写的是实际要执行的东西（命令、参数），落盘行可以换成模型自述的目的
+        self._held: tuple[str, Text, Text] | None = None
         #  上一行是一条折叠成一行的工具结果：紧跟着的下一次调用不再空行隔开——
         #  连着十几步操作时，空行占掉三分之一的屏幕
         self._tool_tail = False
@@ -1841,7 +1854,7 @@ class RichSink:
                 event.name, event.args, len(self.indent) + len(event.name) + 3, self.console.width
             )
             return
-        server = "" if self.detail else ui.mcp_server(event.name, event.args)
+        server = "" if self.detail else _fold_group(event.name, event.args)
         if not server:
             #  要单独成行的调用：前面攒着的折叠组先落盘（并进组的不打断它）
             self._flush_ro_group()
@@ -1855,9 +1868,18 @@ class RichSink:
             (f" {preview}", "text.secondary"),
         )
         if server:
-            #  MCP 调用先不落笔：一串十几步的外部操作，每步一行会把正文挤出屏幕。
-            #  这一步在干什么由活区那行说（见 _tool_running），调用行进留底
-            self._held = (server, anchor)
+            #  MCP 调用与 bash 命令先不落笔：一串十几步的操作，每步一行会把正文挤出
+            #  屏幕。这一步在干什么由活区那行说（见 _tool_running），调用行进留底
+            row = anchor
+            purpose = " ".join(event.purpose.split())
+            if purpose and not self._purpose_shown:
+                #  命令成功后落盘的那行写目的：一条管道串起来的长命令回答不了
+                #  "这一步在干什么"。命令本身在活区、留底与确认框里都看得到
+                row = Text.assemble(
+                    (f"{self.indent}{TOOL_MARK}{label}", "text.accent"),
+                    (f" {ui.fit(purpose, len(self.indent) + len(label) + 3, self.console.width)}", "text.secondary"),
+                )
+            self._held = (server, anchor, row)
             return
         self._print_anchor(anchor)
 
@@ -1947,11 +1969,12 @@ class RichSink:
             return
         lines = event.output.split("\n")
         duration = f" · {event.seconds:.1f}s" if event.seconds >= 0.05 else ""
-        if self._held is not None and event.ok and not self.detail:
-            (server, anchor), self._held = self._held, None
-            anchor.append(duration, style="text.secondary")
-            self._mcp_done.append((server, anchor))
-            self.folded.append((anchor.plain.strip(), lines))
+        if self._held is not None and event.ok and not self.detail and _foldable_result(event.name, lines):
+            (server, anchor, row), self._held = self._held, None
+            row.append(duration, style="text.secondary")
+            self._mcp_done.append((server, row))
+            #  留底的锚点用调用行：落盘行写的是目的时，展开详情要能看到跑的是哪条命令
+            self.folded.append((f"{anchor.plain.strip()}{'' if anchor is row else duration}", lines))
             return
         #  出错（或中途开了详情）：不进折叠组，调用行补打出来、结果照常展开
         self.release_held()

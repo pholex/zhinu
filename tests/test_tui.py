@@ -150,6 +150,73 @@ class TestRichSink(unittest.TestCase):
         self.assertIn("chrome-devtools·evaluate_script 回读清单", replayed)
         self.assertIn("细节", replayed)
 
+    def test_successful_bash_commands_fold_into_one_line(self) -> None:
+        from xiaoyu.events import RequestEnded, RequestStarted, TextDelta, TextEnd, ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        for command in ("curl -s localhost:9222", "ps aux | grep chrome"):
+            sink.emit(RequestStarted("m"))
+            sink.emit(RequestEnded())
+            sink.emit(ToolPending("bash", {"command": command}, "查调试端口"))
+            sink.emit(ToolCompleted("bash", output="exit_status: 0\nstdout:\n细节", ok=True, seconds=0.1))
+        self.assertEqual(buffer.getvalue(), "")  # 还在攒：一行都没落
+        sink.emit(TextDelta("完成"))
+        sink.emit(TextEnd())
+        out = buffer.getvalue()
+        self.assertIn("● bash ×2", out)
+        self.assertNotIn("exit_status", out)  # 成功的命令不留结果行
+        self.assertNotIn("curl", out)
+        self.assertTrue(sink.truncated)
+        #  跑的是哪条命令、输出了什么都在留底里
+        sink.replay_folded()
+        replayed = buffer.getvalue()
+        self.assertIn("● bash curl -s localhost:9222 · 0.1s", replayed)
+        self.assertIn("● bash ps aux | grep chrome · 0.1s", replayed)
+        self.assertIn("细节", replayed)
+
+    def test_single_successful_bash_line_states_its_purpose(self) -> None:
+        from xiaoyu.events import ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        sink.emit(ToolPending("bash", {"command": "ps aux | grep chrome"}, "看 Chrome 启动参数"))
+        sink.emit(ToolCompleted("bash", output="exit_status: 0\nstdout:\nx", ok=True, seconds=0.1))
+        sink.interrupt()
+        out = buffer.getvalue()
+        self.assertIn("● bash 看 Chrome 启动参数 · 0.1s", out)
+        self.assertNotIn("ps aux", out)
+        #  模型没写目的：落盘行还是命令本身
+        sink, buffer = self.build()
+        sink.emit(ToolPending("bash", {"command": "ls"}))
+        sink.emit(ToolCompleted("bash", output="exit_status: 0\nstdout:\nx", ok=True, seconds=0.1))
+        sink.interrupt()
+        self.assertIn("● bash ls · 0.1s", buffer.getvalue())
+
+    def test_bash_with_nonzero_exit_pops_out_with_its_command_and_result(self) -> None:
+        from xiaoyu.events import ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        sink.emit(ToolPending("bash", {"command": "curl -s localhost:9222"}, "查调试端口"))
+        sink.emit(ToolCompleted("bash", output="exit_status: 0\nstdout:\nok", ok=True, seconds=0.1))
+        sink.emit(ToolPending("bash", {"command": "false"}, "试一下"))
+        #  非零退出码不算工具出错（ok 为真），但不能悄悄并进计数
+        sink.emit(ToolCompleted("bash", output="exit_status: 1\nstderr:\n坏了", ok=True, seconds=0.1))
+        out = buffer.getvalue()
+        self.assertIn("● bash false", out)
+        self.assertIn("⎿ exit_status: 1", out)
+        self.assertNotIn("×", out)
+        self.assertLess(out.index("查调试端口"), out.index("● bash false"))
+
+    def test_search_tool_lookups_fold_with_read_only_calls(self) -> None:
+        from xiaoyu.events import ToolCompleted, ToolPending
+
+        sink, buffer = self.build()
+        sink.emit(ToolPending("search_tool", {"query": "list pages"}))
+        sink.emit(ToolCompleted("search_tool", output='{\n  "results": []\n}', ok=True, seconds=0.0))
+        sink.interrupt()
+        out = buffer.getvalue()
+        self.assertIn("⎿ 查工具 ×1", out)
+        self.assertNotIn("results", out)
+
     def test_failed_mcp_call_pops_out_of_the_fold(self) -> None:
         from xiaoyu.events import ToolCompleted, ToolPending
 
@@ -199,9 +266,9 @@ class TestRichSink(unittest.TestCase):
         from xiaoyu.events import ToolCompleted, ToolPending
 
         sink, buffer = self.build()
-        sink.emit(ToolPending("search_tool", {"query": "list pages"}))
+        sink.emit(ToolPending("lookup", {"query": "list pages"}))
         output = '{\n  "results": [\n    {\n      "tool_name": "list_pages"\n    }\n  ]\n}'
-        sink.emit(ToolCompleted("search_tool", output=output, ok=True, seconds=0.0))
+        sink.emit(ToolCompleted("lookup", output=output, ok=True, seconds=0.0))
         self.assertIn('⎿ { "results": [ { "tool_name": "list_pages"', buffer.getvalue())
 
     def test_purpose_line_stays_when_summary_is_the_command(self) -> None:
@@ -221,18 +288,18 @@ class TestRichSink(unittest.TestCase):
 
         sink, _ = self.build()
         with mock.patch.object(sink, "_gap") as gap:
-            sink.emit(ToolPending("bash", {"command": "a"}))
-            sink.emit(ToolCompleted("bash", output="ok", ok=True, seconds=0.1))
-            sink.emit(ToolPending("bash", {"command": "b"}))
+            sink.emit(ToolPending("write_file", {"path": "a", "content": ""}))
+            sink.emit(ToolCompleted("write_file", output="ok", ok=True, seconds=0.1))
+            sink.emit(ToolPending("write_file", {"path": "b", "content": ""}))
             self.assertEqual(gap.call_count, 1)  # 只有第一次调用前空行
-            sink.emit(ToolCompleted("bash", output="ERROR: 坏了\n细节", ok=False, seconds=0.1))
-            sink.emit(ToolPending("bash", {"command": "c"}))
+            sink.emit(ToolCompleted("write_file", output="ERROR: 坏了\n细节", ok=False, seconds=0.1))
+            sink.emit(ToolPending("write_file", {"path": "c", "content": ""}))
             self.assertEqual(gap.call_count, 2)  # 出错展开之后照常隔开
-            sink.emit(ToolCompleted("bash", output="ok", ok=True, seconds=0.1))
+            sink.emit(ToolCompleted("write_file", output="ok", ok=True, seconds=0.1))
             sink.emit(TextDelta("说一句"))
             sink.emit(TextEnd())
             before = gap.call_count
-            sink.emit(ToolPending("bash", {"command": "d"}))
+            sink.emit(ToolPending("write_file", {"path": "d", "content": ""}))
             self.assertEqual(gap.call_count, before + 1)  # 正文之后照常隔开
 
     def test_escape_sequences_never_reach_terminal(self) -> None:
@@ -259,6 +326,7 @@ class TestRichSink(unittest.TestCase):
 
         sink, buffer = self.build()
         sink.emit(ToolPending("bash", {"command": "echo [red]danger[/red]"}))
+        sink.release_held()
         self.assertIn("[red]danger[/red]", buffer.getvalue())
 
     def test_running_renders_no_spinner_off_terminal(self) -> None:
@@ -363,6 +431,7 @@ class TestRichSink(unittest.TestCase):
         child.emit(ToolPending("grep", {"pattern": "x"}))
         child.emit(ToolCompleted("grep", output="命中", ok=True, seconds=0.01))
         child.emit(ToolPending("bash", {"command": "ls"}))
+        child.release_held()
         out = buffer.getvalue()
         self.assertIn("    ⎿ 搜索 ×1", out)
         self.assertIn("    ● bash", out)
@@ -1942,6 +2011,7 @@ class TestStreamStyler(unittest.TestCase):
             sink.emit(TextEnd())
             sink.emit(ToolPending("bash", {"command": "ops reboot x"}))
             sink.emit(RequestEnded())
+            sink.release_held()
         shown = buffer.getvalue() + raw.getvalue()
         self.assertNotIn("133;B133;C", shown.replace(render.OSC133_TEXT_END, ""))
         self.assertEqual(raw.getvalue().count(render.OSC133_TEXT_END), 1)
