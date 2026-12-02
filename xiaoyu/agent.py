@@ -386,6 +386,10 @@ CONTEXT_NOTICE_STEPS = (0.5, 0.8)
 #  轮数预算提示线：本轮已用工具调用轮数占上限的比例。以前只在撞顶时才 WRAPUP /
 #  邀约延期，模型到最后一轮还在开新探索
 TURN_NOTICE_STEPS = (0.5, 0.8)
+#  轮数提示从哪条线起才上屏。模型每条线都要知情；用户在用到一半时无事可做，
+#  那句又是对模型下的指令，上屏只会被读成模型在说话。临近上限才值得让用户看见，
+#  而且换成给用户看的说法（见 _turn_screen_line）
+TURN_SCREEN_FROM = 0.8
 
 #  撞轮数上限时的延期邀约：给模型一步，只开 extend_turns 一个工具。
 #  它可以申请（说明理由与轮数），也可以直接交代现场收尾
@@ -3998,10 +4002,13 @@ class Agent:
         return ""
 
     @staticmethod
-    def _turn_notice_line(steps: int, turn_budget: int, notified: set[float]) -> str:
-        """本轮工具调用轮数跨过提示线时的一句话；每条线一轮只说一次。"""
+    def _turn_notice_line(steps: int, turn_budget: int, notified: set[float]) -> tuple[str, float]:
+        """本轮工具调用轮数跨过提示线时给模型的一句话，连同跨过的那条线；
+
+        每条线一轮只说一次，没跨线返回 ("", 0.0)。
+        """
         if turn_budget <= 0:
-            return ""
+            return "", 0.0
         ratio = steps / turn_budget
         for step in reversed(TURN_NOTICE_STEPS):
             if ratio >= step and step not in notified:
@@ -4009,8 +4016,13 @@ class Agent:
                 return (
                     f"本轮工具调用轮数已用 {steps} / {turn_budget}（{int(ratio * 100)}%）；"
                     "用完后只能申请有限的延期或直接收尾。"
-                )
-        return ""
+                ), step
+        return "", 0.0
+
+    def _turn_screen_line(self, steps: int, turn_budget: int) -> str:
+        """轮数提示给用户看的版本：说清是谁的额度、用完会发生什么、用户不必做什么。"""
+        after = "模型会自行申请延期或收尾" if self.config.turn_extension > 0 else "模型会直接收尾"
+        return f"本轮已用 {steps} / {turn_budget} 轮工具调用；用完后{after}，无需你操作。"
 
     def _headroom_notices(self, steps: int, turn_budget: int, turn_notified: set[float]) -> None:
         """上下文余量与轮数余量的主动提示（operator 通道），同一步里合成一条。
@@ -4018,23 +4030,22 @@ class Agent:
         与 _budget_countdown 同一精神：模型知情才能自己收敛。system prompt 里有
         静态的"预算变低时怎么做"指引，这里只报数字，不重复说教。
         """
-        lines = [
-            line
-            for line in (
-                self._context_notice_line(),
-                self._turn_notice_line(steps, turn_budget, turn_notified),
-            )
-            if line
-        ]
+        context_line = self._context_notice_line()
+        turn_line, turn_step = self._turn_notice_line(steps, turn_budget, turn_notified)
+        lines = [line for line in (context_line, turn_line) if line]
         if not lines:
             return
         note = "[余量] " + " ".join(lines) + " 请据此安排节奏。"
         self._record_operator(note)
         self.compactor.synthetic_user_texts |= {note}
+        #  上屏的是另一份：轮数那句只在临近上限时出现，且换成给用户看的说法
+        shown = [context_line] if context_line else []
+        if turn_line and turn_step >= TURN_SCREEN_FROM:
+            shown.append(self._turn_screen_line(steps, turn_budget))
         #  子 agent（quiet）的余量是它自己的内部节奏：模型要知情，用户不必看——
         #  上屏会被读成主会话快到头了（explore 每次检索都要跨两条线）
-        if not self.quiet:
-            self.emit(Notice("[余量] " + " ".join(lines), "warn"))
+        if shown and not self.quiet:
+            self.emit(Notice("[余量] " + " ".join(shown), "warn"))
         if self.session_log:
             self.session_log.event("headroom_notice", lines=lines)
 

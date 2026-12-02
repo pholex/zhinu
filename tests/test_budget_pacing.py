@@ -298,6 +298,26 @@ class HeadroomNoticeTest(AgentTestCase):
         self._send(agent, "继续")
         self.assertEqual(len(self._notes(agent)), 3)
 
+    def test_turn_notice_reaches_screen_only_near_limit_in_user_wording(self):
+        """50% 只告诉模型；80% 才上屏，且不是把给模型的指令原样念给用户。"""
+        self.config.max_iterations = 5
+        self.config.turn_extension = 0
+        agent = self.build([read_call(0), read_call(1), read_call(2), text("完成")])
+        out = self._send(agent)
+        self.assertEqual(len(self._notes(agent)), 1)  # 3/5 过 50%，模型知情
+        self.assertNotIn("[余量]", out)
+        self.client.completions.script.extend([
+            read_call(3), read_call(4), read_call(5), read_call(6), text("好"),
+        ])
+        out = self._send(agent, "继续")
+        self.assertEqual(out.count("[余量]"), 1, out)
+        self.assertIn("本轮已用 4 / 5 轮工具调用", out)
+        self.assertIn("模型会直接收尾", out)
+        self.assertNotIn("只能申请有限的延期", out)
+        #  允许延期时说法跟着变
+        self.config.turn_extension = 1.0
+        self.assertIn("自行申请延期或收尾", agent._turn_screen_line(4, 5))
+
     def test_quiet_sub_agent_keeps_notice_off_screen(self):
         """子 agent 的余量只给模型看：operator 通道照记，不上用户的屏。"""
         self.config.max_iterations = 5
