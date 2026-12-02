@@ -386,10 +386,10 @@ CONTEXT_NOTICE_STEPS = (0.5, 0.8)
 #  轮数预算提示线：本轮已用工具调用轮数占上限的比例。以前只在撞顶时才 WRAPUP /
 #  邀约延期，模型到最后一轮还在开新探索
 TURN_NOTICE_STEPS = (0.5, 0.8)
-#  轮数提示从哪条线起才上屏。模型每条线都要知情；用户在用到一半时无事可做，
-#  那句又是对模型下的指令，上屏只会被读成模型在说话。临近上限才值得让用户看见，
-#  而且换成给用户看的说法（见 _turn_screen_line）
-TURN_SCREEN_FROM = 0.8
+#  余量提示（上下文、轮数）从哪条线起才上屏。模型每条线都要知情；用户在用到一半时
+#  无事可做，那句又是对模型下的指令，上屏只会被读成模型在说话。临近上限才值得让
+#  用户看见，而且换成给用户看的说法（见 _context_screen_line / _turn_screen_line）
+NOTICE_SCREEN_FROM = 0.8
 
 #  撞轮数上限时的延期邀约：给模型一步，只开 extend_turns 一个工具。
 #  它可以申请（说明理由与轮数），也可以直接交代现场收尾
@@ -3970,8 +3970,8 @@ class Agent:
     def _kilo(tokens: int) -> str:
         return f"{tokens / 1000:.0f}k" if tokens >= 1000 else str(tokens)
 
-    def _context_notice_line(self) -> str:
-        """上下文用量向上跨过提示线时的一句话；没跨返回空串。
+    def _context_notice_line(self) -> tuple[str, float]:
+        """上下文用量向上跨过提示线时给模型的一句话，连同跨过的那条线；没跨返回 ("", 0.0)。
 
         尺子与 maybe_compact 同一把：阈值 = compact_at × 窗口，用量 = context_tokens()。
         基线按 history_version 重定——压缩后用量掉下去再涨回来算新的一次跨线
@@ -3980,7 +3980,7 @@ class Agent:
         """
         threshold = self.compactor.budget()
         if threshold <= 0:
-            return ""
+            return "", 0.0
         used = self.context_tokens()
         ratio = used / threshold
         version = self.history_version
@@ -3998,8 +3998,16 @@ class Agent:
                     f"上下文已用约 {self._kilo(used)} tokens，距压缩阈值（{self._kilo(threshold)}）"
                     f"还剩约 {self._kilo(remaining)}（{int(ratio * 100)}%）；到阈值时历史会被"
                     "压缩成摘要、细节丢失，重要结论请先落到文件或正文里。"
-                )
-        return ""
+                ), step
+        return "", 0.0
+
+    def _context_screen_line(self) -> str:
+        """上下文提示给用户看的版本：只说现状与将要发生的事，不念给模型的指令。"""
+        threshold = self.compactor.budget()
+        return (
+            f"上下文已用约 {self._kilo(self.context_tokens())} tokens，接近压缩阈值"
+            f"（{self._kilo(threshold)}）；到阈值时较早的对话会自动压缩成摘要，无需你操作。"
+        )
 
     @staticmethod
     def _turn_notice_line(steps: int, turn_budget: int, notified: set[float]) -> tuple[str, float]:
@@ -4030,7 +4038,7 @@ class Agent:
         与 _budget_countdown 同一精神：模型知情才能自己收敛。system prompt 里有
         静态的"预算变低时怎么做"指引，这里只报数字，不重复说教。
         """
-        context_line = self._context_notice_line()
+        context_line, context_step = self._context_notice_line()
         turn_line, turn_step = self._turn_notice_line(steps, turn_budget, turn_notified)
         lines = [line for line in (context_line, turn_line) if line]
         if not lines:
@@ -4038,9 +4046,11 @@ class Agent:
         note = "[余量] " + " ".join(lines) + " 请据此安排节奏。"
         self._record_operator(note)
         self.compactor.synthetic_user_texts |= {note}
-        #  上屏的是另一份：轮数那句只在临近上限时出现，且换成给用户看的说法
-        shown = [context_line] if context_line else []
-        if turn_line and turn_step >= TURN_SCREEN_FROM:
+        #  上屏的是另一份：只在临近上限时出现，且换成给用户看的说法
+        shown = []
+        if context_line and context_step >= NOTICE_SCREEN_FROM:
+            shown.append(self._context_screen_line())
+        if turn_line and turn_step >= NOTICE_SCREEN_FROM:
             shown.append(self._turn_screen_line(steps, turn_budget))
         #  子 agent（quiet）的余量是它自己的内部节奏：模型要知情，用户不必看——
         #  上屏会被读成主会话快到头了（explore 每次检索都要跨两条线）
