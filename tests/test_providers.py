@@ -461,9 +461,9 @@ class TestOrderAndKeys(ProviderTestCase):
         self.assertEqual(
             [p.name for p in registry.providers], ["moonshot", "qwen", "zhipu"]
         )
-        self.assertEqual(registry.resolve("kimi-k3").provider, "moonshot")
+        self.assertEqual(registry.resolve("kimi-k3.1-pro").provider, "moonshot")
         self.assertEqual(registry.resolve("qwen3.8-max").provider, "qwen")
-        self.assertEqual(registry.resolve("glm-5.3").provider, "zhipu")
+        self.assertEqual(registry.resolve("glm-5.4").provider, "zhipu")
 
     def test_qwen_accepts_dashscope_env_name(self) -> None:
         """阿里生态惯用 DASHSCOPE_API_KEY——为别的工具配过的直接复用。"""
@@ -869,7 +869,7 @@ class TestEffortPerModel(ProviderTestCase):
     ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def test_known_model_gets_the_nearest_level_it_accepts(self) -> None:
-        pick = lambda wanted: providers.effort_for("zhipu", "glm-5.3", wanted, self.ORDER)  # noqa: E731
+        pick = lambda wanted: providers.effort_for("zhipu", "glm-5.4", wanted, self.ORDER)  # noqa: E731
         self.assertEqual(pick("low"), "low")
         self.assertEqual(pick("high"), "high")
         self.assertEqual(pick("medium"), "high")  # 一样近时取高的
@@ -890,7 +890,7 @@ class TestEffortPerModel(ProviderTestCase):
 
     def test_unmeasured_routes_are_left_alone(self) -> None:
         for provider, model in (("zhipu", "glm-9"), ("deepseek", "deepseek-flash"),
-                                (GATEWAY, "glm-5.3"), ("nobody", "x")):
+                                (GATEWAY, "glm-5.4"), ("nobody", "x")):
             self.assertEqual(providers.effort_for(provider, model, "medium", self.ORDER), "medium")
 
     def agent(self, direct_script: list, backup_script: list, **cfg_extra):
@@ -898,7 +898,7 @@ class TestEffortPerModel(ProviderTestCase):
         registry = Registry(
             [
                 Provider("deepseek", "u", "k", DS_MODELS, "直连 deepseek"),
-                Provider("zhipu", "u", "k", ("glm-5.3",), "直连 zhipu"),
+                Provider("zhipu", "u", "k", ("glm-5.4",), "直连 zhipu"),
             ],
             clients={"deepseek": direct, "zhipu": backup},
         )
@@ -917,7 +917,7 @@ class TestEffortPerModel(ProviderTestCase):
         failure = openai.InternalServerError("炸了", response=_response(500), body=None)
         agent, direct, backup = self.agent(
             [failure, failure, failure], [[chunk(content="备用顶上"), usage_chunk(10, 2)]],
-            fallback_models=["glm-5.3"],
+            fallback_models=["glm-5.4"],
         )
         agent.config.model = DS_MODELS[0]
         shown = self.run_once(agent)
@@ -929,7 +929,7 @@ class TestEffortPerModel(ProviderTestCase):
     def test_the_users_own_pick_is_sent_as_is(self) -> None:
         """用户给自己点名的模型配的档位原样发：不认就让上游报错，不静默改。"""
         agent, direct, backup = self.agent([], [[chunk(content="好"), usage_chunk(10, 2)]])
-        agent.config.model = "glm-5.3"
+        agent.config.model = "glm-5.4"
         shown = self.run_once(agent)
         (sent,) = backup.completions.calls
         self.assertEqual(sent["reasoning_effort"], "medium")
@@ -939,7 +939,7 @@ class TestEffortPerModel(ProviderTestCase):
         agent, direct, backup = self.agent(
             [], [[chunk(content="好"), usage_chunk(10, 2)]], subagent_depth=1
         )
-        agent.config.model = "glm-5.3"
+        agent.config.model = "glm-5.4"
         self.run_once(agent)
         (sent,) = backup.completions.calls
         self.assertEqual(sent["reasoning_effort"], "high")
