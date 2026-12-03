@@ -284,16 +284,18 @@ PRESETS: dict[str, Preset] = {
     "zhipu": Preset(
         name="zhipu",
         base_url="https://open.bigmodel.cn/api/paas/v4",
-        #  2026-08-24 换代 5.2 → 5.3（滚动替换，同底座后训练升级）。实测：
-        #  tool_calls / 流式 reasoning_content 均通。注意 5.3 思考不可关，
-        #  reasoning_effort 只认 low/high/max（无 medium），不传=服务端默认 max
-        models=("glm-5.3",),
+        #  2026-12-03 换代 5.3 → 5.4（滚动替换，1M 窗口、128K 输出不变）。实测（直连 chat）：
+        #  流式 tool_calls 结构化返回、工具结果回传续轮正常。思考仍不可关，
+        #  reasoning_effort 逐档实测只认 low/high/max（none/minimal/medium/xhigh 均 400
+        #  「该模型始终思考，不支持关闭思考」），不传=服务端默认 max
+        #  ⚠️ 只有 chat：bigmodel 没有 /responses 端点（v4/responses → 404）
+        models=("glm-5.4",),
         key_envs=("ZHIPU_API_KEY",),
         label="直连 zhipu",
-        effort_levels=(("glm-5.3", ("low", "high", "max")),),
-        #  ⚠️ glm-5.3 仍不收图（2026-08-24 复测）：chat 端点同款 400「messages.
-        #  content.type 参数非法，取值范围 ['text']」。zhipu 的视觉能力在另外的
-        #  型号上，我们没内置
+        effort_levels=(("glm-5.4", ("low", "high", "max")),),
+        #  2026-12-03 实测收图：四象限四色全中（5.4 起原生视觉；5.3 及以前 chat 端点
+        #  对图片部件回 400「messages.content.type 参数非法，取值范围 ['text']」）
+        vision_models=(WILDCARD,),
     ),
     #  —— 海外直连 ——
     "anthropic": Preset(
