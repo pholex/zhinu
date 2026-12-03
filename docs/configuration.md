@@ -20,7 +20,7 @@ xiaoyu config --set XIAOYU_MODEL=deepseek-flash   # 非交互写入，可重复
 优先级：**真实环境变量 > 当前目录 `.env` > 项目根 `.env` > 用户级 `.env`**，所以临时覆盖很方便：
 
 ```bash
-XIAOYU_MODEL=kimi-k3 xiaoyu
+XIAOYU_MODEL=kimi-k3.1-pro xiaoyu
 ```
 
 ## 直连厂商

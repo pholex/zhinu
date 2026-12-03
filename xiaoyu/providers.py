@@ -260,10 +260,17 @@ PRESETS: dict[str, Preset] = {
     "moonshot": Preset(
         name="moonshot",
         base_url="https://api.moonshot.cn/v1",
-        models=("kimi-k3",),
+        #  2026-12-03 换代 kimi-k3 → kimi-k3.1-pro（滚动替换；⚠️ 型号名带 ".1"，
+        #  kimi-k3-pro 直接 404）。1M 窗口、思考常开。实测（直连 chat）：流式 tool_calls
+        #  结构化返回、回传续轮正常，xiaoyu 全管线三轮工具调用跑通
+        models=("kimi-k3.1-pro",),
         key_envs=("MOONSHOT_API_KEY",),
         label="直连 moonshot",
-        #  2026-08-12 实测收图：红/绿两轮都答对
+        #  官方只写 low/high/max（默认 max）。2026-12-03 逐档实测七档都 200（none 也收，
+        #  但思考关不掉是官方口径），不在官方清单的不登记，就近落档（同 xai 的处理）
+        effort_levels=(("kimi-k3.1-pro", ("low", "high", "max")),),
+        #  2026-12-03 实测收图：四象限四色全中（2026-08-12 kimi-k3 红/绿两轮亦通）。
+        #  ⚠️ 不收公网图片 URL，只收 base64 / ms://——小羽本就发 base64
         vision_models=(WILDCARD,),
     ),
     "qwen": Preset(

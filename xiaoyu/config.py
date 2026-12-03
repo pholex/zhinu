@@ -45,7 +45,7 @@ _ON_VALUES = ("1", "true", "yes", "on")
 CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("deepseek-", 1_000_000),  # deepseek-flash 官方 1M；经网关的上一代 v4 系同为 1M
     ("glm-5", 1_000_000),  # 5.2 ~ 5.4 均 1M（5.4 为现役直连型号）
-    ("kimi-k3", 1_048_576),
+    ("kimi-k3", 1_048_576),  # k3 / k3.1-pro（现役直连）均 1M，前缀覆盖
     ("qwen3.8-max", 1_000_000),
     #  海外直连（前缀按序匹配：haiku 的 200K 例外必须排在通配 claude- 之前）
     ("claude-haiku", 200_000),

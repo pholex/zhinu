@@ -461,7 +461,7 @@ class TestOrderAndKeys(ProviderTestCase):
         self.assertEqual(
             [p.name for p in registry.providers], ["moonshot", "qwen", "zhipu"]
         )
-        self.assertEqual(registry.resolve("kimi-k3").provider, "moonshot")
+        self.assertEqual(registry.resolve("kimi-k3.1-pro").provider, "moonshot")
         self.assertEqual(registry.resolve("qwen3.8-max").provider, "qwen")
         self.assertEqual(registry.resolve("glm-5.4").provider, "zhipu")
 
