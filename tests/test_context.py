@@ -6,6 +6,8 @@ import contextlib
 import io
 import unittest
 
+import httpx2
+
 from xiaoyu import media, tokens
 from xiaoyu.compaction import (
     CONTEXT_PREFIX,
@@ -534,7 +536,7 @@ class TestBreakerRecovers(unittest.TestCase):
         import openai
 
         def throttled(_t, _p):
-            raise openai.APIConnectionError(request=None)  # type: ignore[arg-type]
+            raise openai.APIConnectionError(request=httpx2.Request("POST", "http://unused"))
 
         compactor = self.build(throttled)
         for _ in range(3):
@@ -548,7 +550,7 @@ class TestBreakerRecovers(unittest.TestCase):
         import openai
 
         def throttled(_t, _p):
-            raise openai.APIConnectionError(request=None)  # type: ignore[arg-type]
+            raise openai.APIConnectionError(request=httpx2.Request("POST", "http://unused"))
 
         compactor = self.build(throttled)
         compactor.compact(self.big())
@@ -564,7 +566,7 @@ class TestBreakerRecovers(unittest.TestCase):
         import openai
 
         def throttled(_t, _p):
-            raise openai.APIConnectionError(request=None)  # type: ignore[arg-type]
+            raise openai.APIConnectionError(request=httpx2.Request("POST", "http://unused"))
 
         compactor = self.build(throttled)
         waits = []
