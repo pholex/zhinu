@@ -112,6 +112,8 @@ git push --atomic origin main v0.72.0           # 推 main 与 tag 一次走，�
 
 `release.py` 预检（在 main、干净、HEAD == origin/main、版本号大于当前 / 所有 tag / PyPI
 已发布、自上版有提交、公开文档没有「尚未发布」、父提交 CI 绿）→ 改 `__version__` →
+同步 SDK 子包的版本号副本
+（`packages/xiaoyu-agent-sdk/src/xiaoyu_agent_sdk/_version.py`，有测试拦它与主包不一致）→
 `scripts/release_notes.py` 生成发版说明（「行为变化」从 commit 正文 `行为变化:` footer 抽，
 「本版验证」取最近一次 nightly 自测）→ 同步 `docs/acp-registry/agent.json` 钉版本 →
 提交 `chore(release): X.Y.Z` → 打带注释的 tag。它绝不 push。

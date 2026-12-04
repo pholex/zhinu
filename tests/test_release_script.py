@@ -147,6 +147,25 @@ class ScanUnreleasedTest(unittest.TestCase):
             self.assertEqual(release.scan_unreleased(repo), ["README.md:2: 功能 X 尚未发布"])
 
 
+class SdkVersionTest(unittest.TestCase):
+    def test_committed_sdk_version_matches_kernel(self):
+        """入库的 SDK 版本号副本必须等于主包版本：它落后时，独立 sdist 会报出旧版本，
+        每次构建 / 可编辑安装还会把工作区弄脏。"""
+        text = (release.REPO / release.SDK_VERSION_FILE).read_text(encoding="utf-8")
+        self.assertEqual(text, f'__version__ = "{release.current_version()}"\n')
+
+    def test_write_is_idempotent_and_skips_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.assertFalse(release.write_sdk_version("1.2.3", repo))  # 没有子包的仓库不凭空造文件
+            path = repo / release.SDK_VERSION_FILE
+            path.parent.mkdir(parents=True)
+            path.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+            self.assertTrue(release.write_sdk_version("1.2.3", repo))
+            self.assertEqual(path.read_bytes(), b'__version__ = "1.2.3"\n')
+            self.assertFalse(release.write_sdk_version("1.2.3", repo))
+
+
 class AcpPinTest(unittest.TestCase):
     def test_bumps_version_and_every_pinned_package(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,6 +202,9 @@ class TempRepoTest(unittest.TestCase):
         self.git("config", "user.email", "t@x")
         (self.repo / "xiaoyu").mkdir()
         (self.repo / "xiaoyu" / "__init__.py").write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        sdk_version = self.repo / release.SDK_VERSION_FILE
+        sdk_version.parent.mkdir(parents=True)
+        sdk_version.write_text('__version__ = "0.0.9"\n', encoding="utf-8")  # 故意落后：发版要把它拉齐
         (self.repo / "docs" / "acp-registry").mkdir(parents=True)
         (self.repo / "docs" / "acp-registry" / "agent.json").write_text(json.dumps(
             {"version": "0.1.0", "distribution": {"uvx": {"package": "xiaoyu-agent==0.1.0"}}}), encoding="utf-8")
@@ -213,8 +235,10 @@ class TempRepoTest(unittest.TestCase):
         self.assertIn("- 未附自测记录", notes)
         pin = json.loads((self.repo / "docs" / "acp-registry" / "agent.json").read_text(encoding="utf-8"))
         self.assertEqual(pin["distribution"]["uvx"]["package"], "xiaoyu-agent==0.2.0")
+        self.assertEqual((self.repo / release.SDK_VERSION_FILE).read_text(encoding="utf-8"), '__version__ = "0.2.0"\n')
         self.assertEqual(sorted(done["staged"]),
-                         ["docs/acp-registry/agent.json", "docs/releases/0.2.0.md", "xiaoyu/__init__.py"])
+                         ["docs/acp-registry/agent.json", "docs/releases/0.2.0.md",
+                          "packages/xiaoyu-agent-sdk/src/xiaoyu_agent_sdk/_version.py", "xiaoyu/__init__.py"])
 
     def test_collect_facts_offline(self):
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.tmp.name, "APPDATA": self.tmp.name}), \

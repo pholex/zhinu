@@ -54,6 +54,9 @@ UNRELEASED_EXEMPT = ("docs/releases/", "docs/sdk-validation.md")
 VERSION_FILE = Path("xiaoyu") / "__init__.py"
 NOTES_DIR = Path("docs") / "releases"
 ACP_PIN_FILE = Path("docs") / "acp-registry" / "agent.json"
+#  SDK 子包的版本号副本：构建时由它的 setup.py 从 VERSION_FILE 重新生成，入库这份只在
+#  独立 sdist（看不到主包源码）里兜底。发版时一起改，仓库里两个版本号才不会各说各话
+SDK_VERSION_FILE = Path("packages") / "xiaoyu-agent-sdk" / "src" / "xiaoyu_agent_sdk" / "_version.py"
 
 OK, FAIL, WARN, SKIP = "OK", "FAIL", "WARN", "SKIP"
 
@@ -144,6 +147,19 @@ def write_version(version: str, repo: Path = REPO) -> None:
     if count != 1:
         raise SystemExit(f"改不了 {VERSION_FILE} 的 __version__")
     path.write_text(new, encoding="utf-8")
+
+
+def write_sdk_version(version: str, repo: Path = REPO) -> bool:
+    """SDK 子包的版本号副本跟到 version。文件不存在返回 False；改了返回 True。
+    内容与子包 setup.py 生成的逐字节一致，之后再构建 / 可编辑安装不会弄脏工作区。"""
+    path = repo / SDK_VERSION_FILE
+    if not path.is_file():
+        return False
+    text = f'__version__ = "{version}"\n'
+    if path.read_text(encoding="utf-8", errors="replace") == text:
+        return False
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return True
 
 
 def bump_acp_pin(version: str, path: Path) -> bool:
@@ -437,6 +453,8 @@ def prepare_release(version: str, since: str, repo: Path = REPO, *, polish: bool
     write_version(version, repo)
     notes_path = notes.generate(version, since, repo=repo, do_polish=polish, validation=validation, today=today)
     staged = [VERSION_FILE.as_posix(), notes_path.relative_to(repo).as_posix()]
+    if write_sdk_version(version, repo):
+        staged.append(SDK_VERSION_FILE.as_posix())
     if bump_acp_pin(version, repo / ACP_PIN_FILE):
         staged.append(ACP_PIN_FILE.as_posix())
     fork_changed = bump_acp_pin(version, acp_fork) if acp_fork else False
@@ -488,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     since = args.since or notes_since(facts)
     if args.dry_run:
         print(f"\n--dry-run：预检通过。真跑会：改 {VERSION_FILE} 到 {target} → 生成 {NOTES_DIR / (target + '.md')}"
-              f"（自 {since}）→ 同步 {ACP_PIN_FILE} → 提交 chore(release): {target} → 打 tag v{target}")
+              f"（自 {since}）→ 同步 {SDK_VERSION_FILE} 与 {ACP_PIN_FILE} → 提交 chore(release): {target} → 打 tag v{target}")
         return 0
     done = prepare_release(target, since, polish=args.polish, validation=args.validation,
                            acp_fork=Path(args.acp_fork) if args.acp_fork else None)
