@@ -791,7 +791,8 @@ class TestBedrock(ProviderTestCase):
 
         with isolated_env({"XIAOYU_BEDROCK_REGION": "eu-west-1"}):
             registry = providers.build(config(base_url=""))
-            with mock.patch("botocore.session.get_session", side_effect=AssertionError("构造时不该取凭证")):
+            #  打桩在自家的取凭证入口上，不碰 botocore：它是可选依赖，CI 里没装
+            with mock.patch.object(SigV4Auth, "_resolve", side_effect=AssertionError("构造时不该取凭证")):
                 http = registry.resolve(self.MODEL).client._inner._client
         self.assertIsInstance(http.auth, SigV4Auth)
         self.assertEqual((http.auth.service, http.auth.region), ("bedrock", "eu-west-1"))
