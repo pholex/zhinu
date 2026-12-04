@@ -440,6 +440,60 @@ def _is_quota(exc: Exception, text: str, status: int | None) -> bool:
     )
 
 
+#  鉴权被拒的两种提示。厂商给 key 加「IP 白名单 / 来源限制」已是常态，被它拦下时
+#  key 本身没有问题——只说"检查 key"会把人引去换 key，换完照样被拦。
+#
+#  能认出来的给专门的一句。两条判据，都只在 401/403 这一支里用：
+#    - 错误码：只登记实测过的。openai 2026-12-04 实测（把本机出口从 key 的白名单
+#      里删掉后直连）：401，code=ip_not_authorized，
+#      message="Your IP is not authorized to make this request."
+#    - 措辞：`ip` 作为独立的词出现、近旁又有"名单 / 限制 / 不允许"一类的词。
+#      这一条是按措辞认、不是按厂商认——除 openai 外各家文案没有实测过，
+#      认不全是预期之内的
+#  ⚠️ 认不出来的才是多数：有的端点被来源限制拦下时回的就是普通的"key 无效"
+#  （2026-12-04 Bedrock 的 API key 即如此），正文里没有任何线索。所以通用提示
+#  也必须把白名单这种可能说出来，不能只靠上面的识别。
+_IP_WORD = r"(?<![a-z0-9])ips?(?![a-z0-9])"
+_IP_RULE_WORD = (
+    r"(?:white[ -]?list|allow[ -]?list|allowed|restrict|forbidden|denied|blocked|banned"
+    r"|not authorized|unauthorized|白名单|限制|不允许|未授权|禁止|受限|拒绝)"
+)
+_IP_RESTRICTED = re.compile(
+    rf"{_IP_WORD}.{{0,60}}{_IP_RULE_WORD}|{_IP_RULE_WORD}.{{0,60}}{_IP_WORD}", re.S
+)
+_IP_RESTRICTED_CODES = frozenset({"ip_not_authorized"})
+_IP_RESTRICTED_HINT = (
+    "请求被这把 key 的 IP 白名单（来源限制）拒绝，key 本身未必有问题："
+    "把当前出口 IP 加进白名单，或换到名单内的出口再试——走代理时厂商看到的是代理的出口 IP"
+)
+_AUTH_HINT = (
+    "鉴权失败：检查这一家的 API key（网关是 XIAOYU_API_KEY）与端点；"
+    "key 若设了 IP 白名单，确认当前出口 IP（走代理时是代理的出口）在名单内"
+)
+
+
+def _ip_restricted(exc: Exception, text: str) -> bool:
+    return _error_code(exc) in _IP_RESTRICTED_CODES or _IP_RESTRICTED.search(text) is not None
+
+
+def ip_restricted(exc: Exception) -> bool:
+    """这次失败是不是被 key 的 IP 白名单（来源限制）拦的。认得出才算——
+    正文没有线索的那种（见 _AUTH_HINT 上方）这里答不是。"""
+    verdict = classify(exc)
+    return verdict.kind == "auth" and verdict.hint == _IP_RESTRICTED_HINT
+
+
+def auth_hint(exc: Exception) -> str:
+    """请求最终以鉴权被拒收场时，该给用户补的那一句；不是鉴权问题返回空串。
+
+    分类里的 hint 平时只出现在重试 / 换路由的过程提示里，而鉴权失败不重试——
+    前端只打印异常原文的话，这句"key 可能没问题，是 IP 白名单拦的"就没人看得到。
+    各前端在报完失败后调它补一行。
+    """
+    verdict = classify(exc)
+    return verdict.hint if verdict.kind == "auth" else ""
+
+
 def classify(exc: Exception) -> Verdict:
     if isinstance(exc, ContentFiltered):
         return Verdict(
@@ -478,7 +532,9 @@ def classify(exc: Exception) -> Verdict:
         )
 
     if _is_openai(exc, "AuthenticationError", "PermissionDeniedError") or status in (401, 403):
-        return Verdict("auth", False, False, "鉴权失败，请检查 XIAOYU_API_KEY 和端点")
+        if _ip_restricted(exc, text):
+            return Verdict("auth", False, False, _IP_RESTRICTED_HINT)
+        return Verdict("auth", False, False, _AUTH_HINT)
 
     if _is_quota(exc, text, status):
         #  额度耗尽：同一路重试无解，但降级链上换一家值得试（agent.py 放行）

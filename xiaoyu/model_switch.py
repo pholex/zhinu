@@ -7,6 +7,9 @@ REASONS = {
     "rate_limit": ("限流", True),
     "transient": ("暂时性服务或网络错误", True),
     "auth": ("鉴权失败", True),
+    #  鉴权失败里认得出的一种：key 没问题，是出口 IP 不在它的白名单里。单列出来，
+    #  否则切到备用路由后用户只看到"鉴权失败"，会去换一把本来没坏的 key
+    "ip_restricted": ("出口 IP 不在 key 的 IP 白名单内", True),
     "quota": ("额度耗尽", True),
     "empty": ("连续空回复（未生成 token）", True),
 }

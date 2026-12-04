@@ -3214,6 +3214,9 @@ def _run_once(
         if agent.session_log:
             agent.session_log.event("error", error=f"{type(exc).__name__}: {exc}")
         if output_format == "text":
+            #  回溯照旧；鉴权被拒时把该怎么办附在异常原文后面（note 打在回溯末尾）
+            if hint := errors.auth_hint(exc):
+                exc.add_note(hint)
             raise
         error = f"{type(exc).__name__}: {exc}"
 
@@ -3511,6 +3514,8 @@ def _repl_loop(agent: Agent) -> int:
             if agent.session_log:
                 agent.session_log.event("error", error=f"{type(exc).__name__}: {exc}")
             print(ui.error(f"\n请求失败：{type(exc).__name__}: {exc}"))
+            if hint := errors.auth_hint(exc):
+                print(ui.secondary(f"  {hint}"))
         if note := background_status(agent):
             print(ui.secondary(note))
         if stats := turn_stats_line(agent, interactive=True):

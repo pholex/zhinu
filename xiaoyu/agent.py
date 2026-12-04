@@ -54,7 +54,7 @@ from .compaction import (
     plan_from_history,
 )
 from .config import EFFORT_LEVELS, Config, project_levels
-from .errors import Interrupted, classify
+from .errors import Interrupted, classify, ip_restricted
 from .streaming import check_deadline, iter_stream, stream_scope
 from .providers import Registry, Route, UnknownModel, first_chunk_timeout, request_timeout
 from .permissions import Permissions, call_identity
@@ -4916,7 +4916,12 @@ class Agent:
         for index, route in enumerate(chain):
             if index:
                 assert last_error is not None
-                reason = "empty" if isinstance(last_error, _DeterministicEmpty) else classify(last_error).kind
+                if isinstance(last_error, _DeterministicEmpty):
+                    reason = "empty"
+                elif ip_restricted(last_error):
+                    reason = "ip_restricted"
+                else:
+                    reason = classify(last_error).kind
                 self.emit(
                     Notice(
                         f"[{chain[index - 1].qualified} 因{model_switch.describe(reason)}，切换到 {route.qualified}"

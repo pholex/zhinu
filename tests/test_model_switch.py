@@ -48,6 +48,16 @@ class ModelSwitchTest(AgentTestCase):
         cases = [
             (openai.AuthenticationError("bad key", response=_response(401), body=None), "auth", "鉴权失败"),
             (openai.APIStatusError("Insufficient Balance", response=_response(402), body=None), "quota", "额度耗尽"),
+            #  openai 2026-12-04 实测的白名单拒绝：单列原因，别让人以为是 key 坏了
+            (
+                openai.AuthenticationError(
+                    "Error code: 401 - Your IP is not authorized to make this request.",
+                    response=_response(401),
+                    body={"message": "Your IP is not authorized to make this request.",
+                          "type": "invalid_request_error", "code": "ip_not_authorized", "param": None},
+                ),
+                "ip_restricted", "IP 白名单",
+            ),
         ]
         for error, reason, label in cases:
             with self.subTest(reason=reason):
