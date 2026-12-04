@@ -69,7 +69,7 @@ FALLBACK_CONTEXT_LIMIT = 180_000
 
 
 #  Bedrock 写法的模型 id：`[geo.]anthropic.claude-…`（geo = global / us / eu / apac…）。
-#  查窗口表前剥掉这一段，让 global.anthropic.claude-fable-5-1 落进 claude- 的 1M、
+#  查窗口表前剥掉这一段，让 global.anthropic.claude-opus-5-5 落进 claude- 的 1M、
 #  global.amazon.ergo-1.0 落进 ergo- 的 1M，而不是 180K 兜底。只认这两个厂商段：
 #  别家在 Bedrock 上的 id（deepseek.v3.2 / moonshotai.kimi-k3）与表里的前缀本就
 #  对不上，剥了也没用

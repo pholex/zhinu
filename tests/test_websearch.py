@@ -339,7 +339,8 @@ class TestBedrockSearch(unittest.TestCase):
         out = self.tool.handler(query="q")
         self.assertIn("https://official.example", out)
         self.assertIn("openai.gpt-6-luna", out)
-        self.assertEqual(self.factory.call_args.args[:2], ("us-west-2", None))
+        self.assertEqual(self.factory.call_args.args[0], "us-west-2")
+        self.assertEqual(len(self.factory.call_args.args), 2, "只传区域与超时，没有 key 这个参数")
         request = self.client.responses.create.call_args.kwargs
         self.assertEqual(request["tools"], [{"type": "web_search", "external_web_access": False}])
         self.assertEqual(request["max_output_tokens"], 4096)
@@ -347,11 +348,6 @@ class TestBedrockSearch(unittest.TestCase):
         self.assertEqual(self.client.__exit__.call_count, 1)
         entry = self.usage.by_model["bedrock/openai.gpt-6-luna"]
         self.assertEqual((entry.prompt_tokens, entry.completion_tokens, entry.calls), (100, 20, 1))
-
-    def test_bearer_token_passed_to_search_client(self):
-        self.registry.providers[0] = replace(self.registry.providers[0], api_key="test-bearer")
-        self.tool.handler(query="q")
-        self.assertEqual(self.factory.call_args.args[:2], ("us-west-2", "test-bearer"))
 
     def test_incomplete_or_ungrounded_response_rejected(self):
         for reason in ("incomplete", "failed", "missing_sources", "missing_call"):
@@ -371,7 +367,8 @@ class TestBedrockSearch(unittest.TestCase):
         self.assertFalse(tool.available())
         out = tool.handler(query="q")
         self.assertIn("XIAOYU_BEDROCK_REGION", out)
-        self.assertIn("AWS_BEARER_TOKEN_BEDROCK", out)
+        self.assertIn("AWS 凭证链", out)
+        self.assertNotIn("AWS_BEARER_TOKEN_BEDROCK", out)
 
     def test_access_denied_does_not_fallback_or_raise(self):
         self.client.responses.create.side_effect = RuntimeError("AccessDenied")

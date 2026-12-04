@@ -69,7 +69,6 @@ PROVIDER_SECRETS: dict[str, list[tuple[str, ...]]] = {
     "bedrock": [("XIAOYU_BEDROCK_REGION",)],
 }
 BEDROCK_PASSTHROUGH = (
-    "AWS_BEARER_TOKEN_BEDROCK",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",

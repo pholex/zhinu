@@ -795,25 +795,16 @@ def config_wizard(probe: bool = True) -> int:
     for preset in providers.PRESETS.values():
         existing = bool(find_api_key(preset.key_envs))
         if preset.region_env:
-            #  区域型（Bedrock）：key 可选（Bedrock API key），没 key 就问区域、
-            #  凭据走 AWS 自己的链；两样任一有就算配上了
-            if existing:
-                print(ui.secondary(f"已检测到 {preset.name} API key（永不回显）。"))
-            elif key := ask_key(
-                f"{preset.name} API key（模型 {'、'.join(preset.models)}；"
-                "留空 = 不用 key，改走 AWS 凭证链）"
-            ):
-                values[preset.key_envs[0]] = key
-                existing = True
+            #  区域型（Bedrock）：没有 key 可填，只问区域，凭据走 AWS 自己的链
             current = providers.bedrock_region()
             tip = (
-                f"{preset.name}：AWS 区域"
-                + ("" if existing else "（凭据走 AWS 默认凭证链；留空 = 不用 Bedrock）")
+                f"{preset.name}：AWS 区域（模型 {'、'.join(preset.models)}；"
+                "凭据走 AWS 默认凭证链；留空 = 不用 Bedrock）"
                 + (f"（当前 {current}，回车 = 沿用）" if current else "")
             )
             if region := ask(preset.region_env, tip):
                 values[preset.region_env] = region
-            has_direct = has_direct or existing or bool(region or current)
+            has_direct = has_direct or bool(region or current)
             continue
         if existing:
             source = (

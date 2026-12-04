@@ -1575,10 +1575,11 @@ class AuthTest(AcpCase):
     def test_unconfigured_session_new_returns_auth_required_then_recovers(self):
         from unittest import mock
 
-        #  凭据名不一定包含 API_KEY；宿主配置不能把无配置场景变成已配置。
-        with mock.patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": "fixture-bearer-token"}):
+        #  宿主配置不能把无配置场景变成已配置：通用名（不含 API_KEY 字样）的预设凭据也要剥。
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "fixture-key", "XIAOYU_BEDROCK_REGION": "us-east-1"}):
             env = self.unconfigured_env()
-        self.assertNotIn("AWS_BEARER_TOKEN_BEDROCK", env)
+        self.assertNotIn("GOOGLE_API_KEY", env)
+        self.assertNotIn("XIAOYU_BEDROCK_REGION", env)
         acp = self.start_acp("", env=env)
         self.initialize(acp)
         acp.send(

@@ -1,7 +1,7 @@
 """AWS SigV4 签名：给走 OpenAI SDK 的 AWS 端点用的 httpx Auth。
 
 Bedrock 的两个 OpenAI 兼容端点（bedrock-runtime 的 /openai/v1、Bedrock Mantle）
-都认 AWS 凭证链，但 OpenAI SDK 只会发 Bearer 头——签名在这里补上。不新增运行期
+只走 AWS 凭证链，但 OpenAI SDK 只会发 Bearer 头——签名在这里补上。不新增运行期
 依赖：botocore 来自可选的 [bedrock]，缺包或没有凭证时用一句能照着做的话报出来。
 """
 
@@ -14,7 +14,7 @@ import httpx2
 
 from .config import MissingConfig
 
-NO_CREDENTIALS_HINT = "未找到 AWS 凭证；请配置 AWS 凭证链或 AWS_BEARER_TOKEN_BEDROCK。"
+NO_CREDENTIALS_HINT = "未找到 AWS 凭证；请配置 AWS 凭证链（环境变量 / profile / SSO / 执行角色）。"
 
 
 class SigV4Auth(httpx2.Auth):

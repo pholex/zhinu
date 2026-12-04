@@ -27,13 +27,17 @@ class TestMantleClient(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_bearer_request_endpoint_and_client_closed(self):
-        with mock.patch.object(bedrock_search, "_MantleAuth", side_effect=AssertionError("不该取 IAM 凭证")):
-            with bedrock_search.client("us-east-1", "test-bearer", 10) as client:
+    @unittest.skipUnless(importlib.util.find_spec("botocore"), "未安装可选 botocore")
+    def test_request_endpoint_is_signed_and_client_closed(self):
+        from botocore.credentials import Credentials
+
+        with mock.patch("botocore.session.get_session") as session:
+            session.return_value.get_credentials.return_value = Credentials("test-access", "test-secret")
+            with bedrock_search.client("us-east-1", 10) as client:
                 client.responses.create(model="openai.gpt-6-luna", input="q")
         request, = self.requests
         self.assertEqual(str(request.url), "https://bedrock-mantle.us-east-1.api.aws/openai/v1/responses")
-        self.assertEqual(request.headers["Authorization"], "Bearer test-bearer")
+        self.assertTrue(request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 "))
         self.assertTrue(self.http_client.is_closed)
 
     def test_redirect_is_not_followed(self):
@@ -44,8 +48,10 @@ class TestMantleClient(unittest.TestCase):
             return httpx2.Response(302, headers={"Location": "https://other.example/responses"})
 
         http_client = httpx2.Client(transport=httpx2.MockTransport(redirect), follow_redirects=True)
-        with mock.patch.object(bedrock_search.netproxy, "http_client", return_value=http_client):
-            with bedrock_search.client("us-east-1", "test-bearer", 10) as client:
+        with mock.patch.object(bedrock_search.netproxy, "http_client", return_value=http_client), mock.patch.object(
+            bedrock_search, "_MantleAuth", return_value=None
+        ):
+            with bedrock_search.client("us-east-1", 10) as client:
                 with self.assertRaises(Exception):
                     client.responses.create(model="openai.gpt-6-luna", input="q")
         self.assertEqual(len(attempts), 1)
@@ -62,7 +68,7 @@ class TestMantleClient(unittest.TestCase):
         ]
         with mock.patch("botocore.session.get_session") as session:
             session.return_value.get_credentials.return_value = credentials
-            with bedrock_search.client("us-west-2", None, 10) as client:
+            with bedrock_search.client("us-west-2", 10) as client:
                 for _ in range(2):
                     client.responses.create(model="openai.gpt-6-luna", input="中文查询")
         for index, request in enumerate(self.requests, start=1):
@@ -76,21 +82,23 @@ class TestMantleClient(unittest.TestCase):
         self.assertEqual(credentials.get_frozen_credentials.call_count, 2)
 
     def test_missing_optional_dependency_is_actionable(self):
-        with mock.patch.object(bedrock_search.importlib.util, "find_spec", return_value=None):
+        with mock.patch("importlib.util.find_spec", return_value=None):
             with self.assertRaisesRegex(MissingConfig, r"xiaoyu-agent\[bedrock\]"):
-                bedrock_search.client("us-east-1", None, 10)
+                bedrock_search.client("us-east-1", 10)
 
     @unittest.skipUnless(importlib.util.find_spec("botocore"), "未安装可选 botocore")
     def test_missing_credentials_is_actionable(self):
         with mock.patch("botocore.session.get_session") as session:
             session.return_value.get_credentials.return_value = None
             with self.assertRaisesRegex(MissingConfig, "未找到 AWS 凭证"):
-                bedrock_search.client("us-east-1", None, 10)
+                bedrock_search.client("us-east-1", 10)
 
     def test_failed_sdk_construction_closes_http_client(self):
-        with mock.patch("openai.OpenAI", side_effect=RuntimeError("failed")):
+        with mock.patch("openai.OpenAI", side_effect=RuntimeError("failed")), mock.patch.object(
+            bedrock_search, "_MantleAuth", return_value=None
+        ):
             with self.assertRaises(RuntimeError):
-                bedrock_search.client("us-east-1", "test-bearer", 10)
+                bedrock_search.client("us-east-1", 10)
         self.assertTrue(self.http_client.is_closed)
 
 

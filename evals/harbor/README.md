@@ -36,7 +36,7 @@ XIAOYU_MODEL=deepseek-flash       # 没给 --model 时的默认模型
 
 # 直连厂商时按小羽认的原生键名给（任选其一即可）
 DEEPSEEK_API_KEY=... / ANTHROPIC_API_KEY=... / OPENAI_API_KEY=... / GEMINI_API_KEY=... / XAI_API_KEY=...
-# Bedrock：XIAOYU_BEDROCK_REGION + AWS_BEARER_TOKEN_BEDROCK 或 AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY，并加 --extras bedrock
+# Bedrock：XIAOYU_BEDROCK_REGION + AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY，并加 --extras bedrock
 ```
 
 模型写成 `provider/model`：`gateway/deepseek-flash`、`anthropic/claude-sonnet-5-5`、

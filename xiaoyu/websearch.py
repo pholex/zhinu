@@ -29,7 +29,7 @@ from . import ui
 from .config import Config
 from .events import Notice, UISink
 from .mcp import _redact
-from .providers import DEFAULT_BEDROCK_REGION, IAM_PLACEHOLDER_KEY, PRESETS, Registry, request_timeout
+from .providers import DEFAULT_BEDROCK_REGION, PRESETS, Registry, request_timeout
 from .render import PlainSink
 from .tools import Tool
 from .webfetch import COMMON_STATUS_HINTS, status_message, tools_post
@@ -86,7 +86,7 @@ def search_command(config: Config, registry: Registry, args: str) -> str:
     name = parts[0]
     backend = SEARCH_BACKENDS[name]
     if registry.get(backend.provider) is None:
-        hint = ("XIAOYU_BEDROCK_REGION 与 AWS 凭证链，或 AWS_BEARER_TOKEN_BEDROCK"
+        hint = ("XIAOYU_BEDROCK_REGION 与 AWS 凭证链"
                 if name == "bedrock" else PRESETS[backend.provider].key_envs[0])
         return f"未配置 {name}（需要 {hint}）；原搜索后端未改变。"
     config.search_provider = name
@@ -132,7 +132,7 @@ def make_web_search_tool(
         if registry.get(backend.provider) is None:
             key_hint = ""
             if backend.provider == "bedrock":
-                key_hint = "（设置 XIAOYU_BEDROCK_REGION 并配置 AWS 凭证链，或 AWS_BEARER_TOKEN_BEDROCK）"
+                key_hint = "（设置 XIAOYU_BEDROCK_REGION 并配置 AWS 凭证链）"
             elif preset := PRESETS.get(backend.provider):
                 key_hint = f"（缺 {preset.key_envs[0]}）"
             return (
@@ -168,11 +168,10 @@ def make_web_search_tool(
                     from . import bedrock_search
 
                     provider = registry.get(backend.provider)
-                    key = None if provider.api_key == IAM_PLACEHOLDER_KEY else provider.api_key
                     request["tools"] = [{"type": "web_search", "external_web_access": False}]
                     request["max_output_tokens"] = 4096
                     with bedrock_search.client(provider.aws_region or DEFAULT_BEDROCK_REGION,
-                                               key, request_timeout(config.request_timeout)) as client:
+                                               request_timeout(config.request_timeout)) as client:
                         response = client.responses.create(**request)
                 else:
                     response = registry.client(backend.provider).responses.create(**request)
