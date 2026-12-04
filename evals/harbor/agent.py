@@ -58,6 +58,7 @@ CONFIG_SUBDIR = "config"
 PROVIDER_SECRETS: dict[str, list[tuple[str, ...]]] = {
     "gateway": [("XIAOYU_BASE_URL",), ("XIAOYU_API_KEY", "LITELLM_API_KEY")],
     "deepseek": [("DEEPSEEK_API_KEY",)],
+    "minimax": [("MINIMAX_API_KEY",)],
     "moonshot": [("MOONSHOT_API_KEY",)],
     "qwen": [("QWEN_API_KEY", "DASHSCOPE_API_KEY")],
     "zhipu": [("ZHIPU_API_KEY",)],
@@ -77,6 +78,7 @@ BEDROCK_PASSTHROUGH = (
 #  任务声明 network_mode=allowlist 时，模型端点得显式放行；gateway 的主机名从 BASE_URL 取
 PROVIDER_HOSTS: dict[str, list[str]] = {
     "deepseek": ["api.deepseek.com"],
+    "minimax": ["api.minimax.cn"],
     "moonshot": ["api.moonshot.cn", "api.moonshot.ai"],
     "qwen": ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
     "zhipu": ["open.bigmodel.cn"],

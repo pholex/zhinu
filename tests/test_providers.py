@@ -423,31 +423,31 @@ class TestOrderAndKeys(ProviderTestCase):
         anthropic 若静默收下，用户会拿着一个不生效的开关去排查每轮 400——
         必须出声丢弃。"""
         env = {
-            "XIAOYU_PROVIDER_MINIMAX_BASE_URL": "https://mm.example/v1",
-            "XIAOYU_PROVIDER_MINIMAX_API_KEY": "mm",
-            "XIAOYU_PROVIDER_MINIMAX_PROTOCOL": "responses",
-            "XIAOYU_PROVIDER_MINIMAX_SIGNATURES": "*",
+            "XIAOYU_PROVIDER_STEPFUN_BASE_URL": "https://sf.example/v1",
+            "XIAOYU_PROVIDER_STEPFUN_API_KEY": "sf",
+            "XIAOYU_PROVIDER_STEPFUN_PROTOCOL": "responses",
+            "XIAOYU_PROVIDER_STEPFUN_SIGNATURES": "*",
         }
         with isolated_env(env), contextlib.redirect_stderr(io.StringIO()) as err:
             registry = providers.build(config(base_url=""))
-        provider = registry.get("minimax")
+        provider = registry.get("stepfun")
         assert provider is not None
         self.assertEqual(provider.signature_models, ())
         self.assertIn("只在 chat 协议生效", err.getvalue())
 
     def test_generic_env_provider_is_discovered(self) -> None:
-        #  minimax 是"未内置厂商"的例子（moonshot 已升级为内置 preset，不能再当例子用）
+        #  stepfun 是"未内置厂商"的例子（moonshot、minimax 先后升级为内置 preset，不能再当例子用）
         env = {
             "XIAOYU_API_KEY": "gw",
-            "XIAOYU_PROVIDER_MINIMAX_BASE_URL": "https://mm.example/v1",
-            "XIAOYU_PROVIDER_MINIMAX_API_KEY": "mm",
-            "XIAOYU_PROVIDER_MINIMAX_MODELS": "minimax-m2, minimax-m2-turbo",
+            "XIAOYU_PROVIDER_STEPFUN_BASE_URL": "https://sf.example/v1",
+            "XIAOYU_PROVIDER_STEPFUN_API_KEY": "sf",
+            "XIAOYU_PROVIDER_STEPFUN_MODELS": "step-3, step-3-mini",
         }
         with isolated_env(env):
             registry = providers.build(config())
-        self.assertEqual([p.name for p in registry.providers], ["minimax", GATEWAY])
-        self.assertEqual(registry.resolve("minimax-m2").provider, "minimax")
-        self.assertEqual([r.provider for r in registry.backups("minimax-m2")], [GATEWAY])
+        self.assertEqual([p.name for p in registry.providers], ["stepfun", GATEWAY])
+        self.assertEqual(registry.resolve("step-3").provider, "stepfun")
+        self.assertEqual([r.provider for r in registry.backups("step-3")], [GATEWAY])
 
     def test_domestic_presets_register_from_vendor_env_names(self) -> None:
         """moonshot / qwen / zhipu 三家 preset：厂商原生键名即插即用。"""
@@ -464,6 +464,28 @@ class TestOrderAndKeys(ProviderTestCase):
         self.assertEqual(registry.resolve("kimi-k3.1-pro").provider, "moonshot")
         self.assertEqual(registry.resolve("qwen3.8-max").provider, "qwen")
         self.assertEqual(registry.resolve("glm-5.4").provider, "zhipu")
+
+    def test_minimax_preset_speaks_responses_and_sits_after_deepseek(self) -> None:
+        """minimax 直连：原生键名即插即用，整家走 Responses、能收图；
+        注册顺序排在 deepseek 之后、moonshot 之前。"""
+        env = {"MOONSHOT_API_KEY": "ms", "MINIMAX_API_KEY": "mm", "DEEPSEEK_API_KEY": "ds"}
+        with isolated_env(env):
+            registry = providers.build(config(base_url=""))
+        self.assertEqual(
+            [p.name for p in registry.providers], ["deepseek", "minimax", "moonshot"]
+        )
+        self.assertEqual(registry.resolve("minimax-m4").provider, "minimax")
+        provider = registry.get("minimax")
+        assert provider is not None
+        self.assertEqual(provider.responses_models, (providers.WILDCARD,))
+        self.assertTrue(provider.sees_images("minimax-m4"))
+
+    def test_minimax_effort_never_lands_on_none(self) -> None:
+        """M4 思考不可关（none 上游 400）：别的型号带过来的 none / minimal 就近落到 low。"""
+        order = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+        for wanted in ("none", "minimal"):
+            self.assertEqual(providers.effort_for("minimax", "minimax-m4", wanted, order), "low")
+        self.assertEqual(providers.effort_for("minimax", "minimax-m4", "xhigh", order), "xhigh")
 
     def test_qwen_accepts_dashscope_env_name(self) -> None:
         """阿里生态惯用 DASHSCOPE_API_KEY——为别的工具配过的直接复用。"""

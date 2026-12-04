@@ -256,6 +256,28 @@ PRESETS: dict[str, Preset] = {
         #  答"无法确定"——图被静默丢弃（见 experiments/vision_probe.py）
         vision_models=("deepseek-flash",),
     ),
+    "minimax": Preset(
+        name="minimax",
+        #  国内站。2026-12-04 入册（M4 于 2026-12-03 发布：原生多模态、1M 窗口）
+        base_url="https://api.minimax.cn/v1",
+        #  ⚠️ 官方 id 是 MiniMax-M4，端点不分大小写（小写实测 200，回包 model 仍是
+        #  MiniMax-M4）。这里登记小写：与其余各家的全小写裸名一致，也与网关侧的
+        #  命名对得上，备用链才能拿同一个裸名从直连退到网关
+        models=("minimax-m4",),
+        key_envs=("MINIMAX_API_KEY",),
+        label="直连 minimax",
+        #  走 Responses：2026-12-04 直连实测两路流式 tool_calls 都结构化返回、工具结果
+        #  回传续轮正常，区别在推理——/responses 回 reasoning 条目（明文 + 加密
+        #  encrypted_content，回放后续轮正常），chat 流里不给任何推理内容
+        #  （reasoning_split 开不开都一样）。思考不可关，能带回上一轮推理的那一路才值得选
+        responses_models=(WILDCARD,),
+        #  官方档位 low~max（默认 max）。2026-12-04 两路逐档实测：none 400
+        #  （"requires adaptive thinking"）；minimal 也收，但不在官方清单，
+        #  不登记，就近落 low（同 xai 的处理）
+        effort_levels=(("minimax-m4", ("low", "medium", "high", "xhigh", "max")),),
+        #  2026-12-04 实测收图：四象限四色全中
+        vision_models=(WILDCARD,),
+    ),
     #  以下三家 2026-08-11 实测过 chat completions 通、模型名正确
     "moonshot": Preset(
         name="moonshot",
