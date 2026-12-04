@@ -106,6 +106,7 @@ from rich.theme import Theme as RichTheme
 from . import attention, command_check, keys, media, midturn, modes, suggest, theme, ui
 from .agent import Agent, _CancelledAnswers
 from .config import user_config_dir
+from .errors import auth_hint
 from .events import (
     ArtifactsReady,
     Notice,
@@ -3698,6 +3699,8 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
                 self.console.print(
                     Text(f"\n请求失败：{type(exc).__name__}: {exc}", style="status.error")
                 )
+                if hint := auth_hint(exc):
+                    self.console.print(Text(f"  {hint}", style="text.secondary"))
             finally:
                 self._poller.stop()
                 #  一直没等到安全点的命令（比如整轮只有一段长正文）在这里补跑

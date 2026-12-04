@@ -66,7 +66,7 @@ from rich.text import Text
 
 from . import attention, keys, modes, suggest, theme, ui
 from .agent import Agent
-from .errors import Interrupted
+from .errors import Interrupted, auth_hint
 from .tui import USER_MARK, NoticeCapture, Tui, search_select
 
 ENV_SWITCH = "XIAOYU_LIVE_INPUT"
@@ -905,6 +905,8 @@ class LiveTui(Tui):
             self.console.print(
                 Text(f"\n请求失败：{type(exc).__name__}: {exc}", style="status.error")
             )
+            if hint := auth_hint(exc):
+                self.console.print(Text(f"  {hint}", style="text.secondary"))
         finally:
             self._busy = "job"
             self._activity = None

@@ -232,6 +232,68 @@ class AnthropicShapedTest(unittest.TestCase):
         )
 
 
+class AuthHintTest(unittest.TestCase):
+    """鉴权被拒：正文点了 IP 的名就说是白名单拦的；没点名也要把这种可能提一句。"""
+
+    def _hint(self, message: str, status: int = 403) -> str:
+        verdict = classify(_DuckStatusError(message, status))
+        self.assertEqual(verdict.kind, "auth")
+        self.assertFalse(verdict.retryable)
+        return verdict.hint
+
+    def test_ip_wording_gets_the_allowlist_hint(self):
+        for message in (
+            "Your IP address 203.0.113.7 is not in the whitelist",
+            "Access denied: request IP not allowed for this API key",
+            "The api key has an IP allowlist and the caller is not on it",
+            "source IP is restricted",
+            "Forbidden: this key is restricted to specific IPs",
+            "当前请求 IP 不在白名单内",
+            "该密钥已设置IP白名单，来源IP未授权",
+        ):
+            with self.subTest(message=message):
+                hint = self._hint(message)
+                self.assertIn("IP 白名单", hint)
+                self.assertIn("key 本身未必有问题", hint)
+
+    def test_plain_auth_failure_still_mentions_the_allowlist_possibility(self):
+        """有的端点被来源限制拦下时只回"key 无效"，正文没有线索——通用提示要兜住。"""
+        for message, status in (
+            ("Authentication failed: Please make sure your API Key is valid.", 401),
+            ("Incorrect API key provided", 401),
+            ("invalid x-api-key", 403),
+        ):
+            with self.subTest(message=message):
+                hint = self._hint(message, status)
+                self.assertIn("API key", hint)
+                self.assertIn("IP 白名单", hint)
+                self.assertNotIn("未必有问题", hint, "没点 IP 的名，不能断言是白名单拦的")
+
+    def test_words_that_merely_contain_ip_do_not_count(self):
+        """ip 必须是独立的词：description / zip / pipeline / shipping 里的不算。"""
+        for message in (
+            "subscription not allowed for this description",
+            "zip upload forbidden; pipeline restricted",
+            "This model is not allowed in your country, region, or territory",
+        ):
+            with self.subTest(message=message):
+                self.assertNotIn("未必有问题", self._hint(message))
+
+    def test_auth_hint_is_only_for_auth_failures(self):
+        """前端在报完失败后补的那一行：鉴权被拒才有，别的错误不加戏。"""
+        from xiaoyu.errors import auth_hint
+
+        self.assertIn("IP 白名单", auth_hint(_DuckStatusError("invalid api key", 401)))
+        self.assertIn("未必有问题", auth_hint(_DuckStatusError("IP not in whitelist", 403)))
+        self.assertEqual(auth_hint(_DuckStatusError("overloaded", 529)), "")
+        self.assertEqual(auth_hint(ValueError("boom")), "")
+
+    def test_ip_wording_outside_auth_statuses_is_left_alone(self):
+        """只在 401/403 这一支里认：别的状态码各归各位。"""
+        verdict = classify(_DuckStatusError("upstream IP blocked, try again later", 503))
+        self.assertEqual(verdict.kind, "transient")
+
+
 class RetryAfterTest(unittest.TestCase):
     def test_numeric_header(self):
         self.assertEqual(retry_after_seconds(rate_limit_error("7")), 7.0)
