@@ -29,7 +29,7 @@ import httpx2
 
 from . import netproxy
 from .config import GATEWAY_KEY_ENVS, Config, MissingConfig, find_api_key
-from .responses import ANTHROPIC, CHAT, RESPONSES, WILDCARD
+from .responses import ANTHROPIC, CHAT, RESPONSES, WILDCARD, covers
 from .responses import wrap as wrap_transport
 from .scripted import SCRIPTED_ENV, SCRIPTED_PROVIDER
 from .textcalls import TEXT as TEXT_TOOLS
@@ -48,16 +48,15 @@ _GENERIC_SUFFIX = "_BASE_URL"
 #  把配置错误拦在启动期，而漏配 key 的远端地址正是它要拦的那种错误
 LOCAL_PLACEHOLDER_KEY = "local"
 #  Bedrock 的区域变量：值 = AWS 区域（`1` / `default` 等简写 = us-east-1）。设了它
-#  即激活（IAM 路线：凭据走 AWS 默认凭证链，不经这里）；没设但找到了 Bedrock API key
-#  也激活，区域取默认值
+#  即激活（凭据走 AWS 默认凭证链，不经这里）；这是 Bedrock 唯一的激活信号
 BEDROCK_REGION_ENV = "XIAOYU_BEDROCK_REGION"
 #  ⚠️ 区域只认这一个名字。刻意不读 AWS_REGION / AWS_DEFAULT_REGION（那是 aws cli /
 #  SDK 的，几乎每台 AWS 机器都有，读了等于"有 AWS 环境就悄悄换路由"），也不自造
 #  AWS_ 前缀的名字（AWS 没定义过 AWS_BEDROCK_REGION，起这种名会被当成官方变量去查）
 DEFAULT_BEDROCK_REGION = "us-east-1"
 _BEDROCK_REGION_SHORTHANDS = frozenset({"1", "true", "yes", "on", "default"})
-#  IAM 路线下 Provider.api_key 的占位：OpenAI 兼容面的内层 client 构造要一个非空串，
-#  但 Bedrock 的每一个请求都走 Messages 一路的 SigV4 client，这个值从不出网
+#  Bedrock 的 Provider.api_key 占位：OpenAI SDK 的 client 构造要一个非空串，但请求
+#  出网前由 SigV4 签名顶掉它带的 Bearer 头，这个值从不出网
 IAM_PLACEHOLDER_KEY = "aws-iam"
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
@@ -423,44 +422,56 @@ PRESETS: dict[str, Preset] = {
         effort_levels=(("grok-4.7", ("low", "medium", "high", "xhigh")),),
         vision_models=(WILDCARD,),
     ),
-    #  AWS Bedrock 上的 Claude，走 bedrock-runtime 的原生 Messages 协议（anthropic SDK
-    #  的 AnthropicBedrock：/model/{id}/invoke[-with-response-stream]）。两种鉴权：
-    #    - **AWS 凭证链**（IAM 执行角色 / profile / SSO，SigV4）：不需要任何 key，也不
-    #      需要网关——AWS 容器（AgentCore Runtime / ECS / EC2）里最自然的凭证是执行
-    #      角色，不是一把要另外托管的 key。激活：XIAOYU_BEDROCK_REGION=us-east-1
-    #      （无 key 可探，所以必须显式点名；不自动嗅探 AWS 凭证——有 AWS profile
-    #      的机器不该悄悄换路由）。依赖 boto3/botocore，走可选 extra `xiaoyu-agent[bedrock]`
-    #    - **Bedrock API key**（控制台生成的长期 key，`ABSK…`；Bearer 头，不要 botocore）：
-    #      只认 AWS 官方变量名 AWS_BEARER_TOKEN_BEDROCK（SDK 与 boto3 都认），不加
-    #      自造别名。找到 key 即激活，区域没设就用默认。2026-09-30 实测该 key
-    #      （控制台长期 key，ABSK…）在 bedrock-runtime 上非流式/流式均通
-    #  有 key 用 key、没 key 走凭证链——同一个 client 类，区别只是签名方式。
-    #  2026-09-30 实测（us-east-1）：非流式 / stream / tool_use 往返 / 收图（600px
-    #  纯色答对）/ output_config.effort / cache_control（次轮 cache_read 命中）/
-    #  beta.messages / thinking 块回放（签名校验为真，篡改即 400）全通。
-    #  ⚠️ 裸 id anthropic.claude-fable-5-1 **不能按需调用**（400："with on-demand
-    #  throughput isn't supported"），必须用推理 profile：global.（全球跨区）或
-    #  us.（美区跨区）前缀。其它 profile / ARN 用 `bedrock/<id>` 显式寻址即可。
+    #  AWS Bedrock（bedrock-runtime）。同一家端点上挂着两种协议，按型号 id 分：
+    #    - **Amazon Ergo**（内置型号）：OpenAI 兼容面 /openai/v1 的 Responses
+    #    - **Claude**（`bedrock/<推理 profile 或 ARN>` 点名）：原生 Messages 协议
+    #      （anthropic SDK 的 AnthropicBedrock：/model/{id}/invoke[-with-response-stream]）
+    #    - 其余型号：/openai/v1 的 chat completions（没实测过的不声明协议，取默认）
+    #  **鉴权只走 AWS 凭证链**（IAM 执行角色 / profile / SSO，SigV4），两种协议都认：
+    #  不需要任何 key，也不需要网关——AWS 容器（AgentCore Runtime / ECS / EC2）里最
+    #  自然的凭证是执行角色，不是一把要另外托管的 key。激活：
+    #  XIAOYU_BEDROCK_REGION=us-east-1（无 key 可探，所以必须显式点名；不自动嗅探
+    #  AWS 凭证——有 AWS profile 的机器不该悄悄换路由）。依赖 boto3/botocore，走可选
+    #  extra `xiaoyu-agent[bedrock]`。OpenAI SDK 只会发 Bearer 头，/openai/v1 这一面的
+    #  签名由 awsauth.SigV4Auth 补（服务名 bedrock）。
+    #  ⚠️ 刻意不认 Bedrock API key（AWS_BEARER_TOKEN_BEDROCK，2026-12-04 撤掉）：
+    #  那是一把不过期、不绑身份的长期 Bearer 令牌，泄了就是泄了；凭证链给的是
+    #  可轮换、可按角色收权的短期凭证。环境里就算留着这个变量也不读、不发
+    #
+    #  2026-12-04 换内置型号为 Amazon Ergo-1.0（2026-12-01 上线，1M 窗口、128K 输出，
+    #  **只收文本**）。实测（us-east-1，凭证链 SigV4）：
+    #    - /openai/v1 的 chat 与 /responses 两路流式 tool_calls 都结构化返回、工具结果
+    #      回传续轮正常；/responses 回 reasoning 条目（摘要 + 约 3.7K 字符的加密内容，
+    #      回放后续轮正常），chat 流里不给推理内容——故走 Responses
+    #    - 推理档位两路逐档：low~max 全通，none / minimal 均 400
+    #    - global. 与 us. 两个推理 profile 都通；裸 id amazon.ergo-1.0 **不能按需调用**
+    #      （400："with on-demand throughput isn't supported"），Claude 同理
+    #
+    #  Claude 一面的事实沿用 2026-09-30 的实测（us-east-1）：非流式 / stream / tool_use
+    #  往返 / 收图 / output_config.effort / cache_control / thinking 块回放全通。
     #  历史：2026-08-11 曾评估 Bedrock Mantle 的 OpenAI 兼容端点并放弃——Claude 在
-    #  那上面只挂原生协议（chat/completions 与 responses 都拒绝）；如今内核自己会说
-    #  Messages 协议，直接走 bedrock-runtime，Mantle 不再需要。
+    #  那上面只挂原生协议（chat/completions 与 responses 都拒绝）。
     "bedrock": Preset(
         name="bedrock",
-        #  占位：真实端点按区域在 _make 里拼（bedrock-runtime.{region}.amazonaws.com）
+        #  占位：真实端点按区域在 _make 里拼（bedrock-runtime.{region}.amazonaws.com/openai/v1）
         base_url="",
-        #  与 anthropic 直连的 opus-5-5 / sonnet-5-5 不重叠（那两个照旧直连），
-        #  这里只收 Bedrock 独有的一档。要别的型号用 bedrock/ 前缀点名
-        models=("global.anthropic.claude-fable-5-1",),
-        key_envs=("AWS_BEARER_TOKEN_BEDROCK",),
+        #  只收 Bedrock 独有的一档。Claude 各型号与其它推理 profile / ARN 用
+        #  bedrock/ 前缀点名
+        models=("global.amazon.ergo-1.0",),
+        #  没有 key：凭据只走 AWS 凭证链，激活靠 region_env
+        key_envs=(),
         label="Bedrock",
         region_env=BEDROCK_REGION_ENV,
-        #  2026-09-30 实测 fable-5-1 收图（600px 纯蓝答对）
-        vision_models=(WILDCARD,),
-        anthropic_models=(WILDCARD,),
-        #  2026-09-30 逐档实测：none / minimal 均 400（"unknown variant"），五档全通；
-        #  模型卡：adaptive thinking 常开不可关，effort 默认 high
+        #  按型号 id 分协议（通配模式见 responses.covers）：模式要盖住区域前缀
+        #  （global. / us. / eu.…）与推理 profile ARN 两种写法
+        anthropic_models=("*anthropic.*",),
+        responses_models=("*amazon.ergo-*",),
+        #  Ergo-1.0 官方模型卡写明输入只有文本，不声明；Claude 一面 2026-09-30 实测收图
+        vision_models=("*anthropic.*",),
+        #  2026-12-04 逐档实测，none / minimal 均 400（"Unsupported value"）
         effort_levels=(
-            ("global.anthropic.claude-fable-5-1", ("low", "medium", "high", "xhigh", "max")),
+            ("global.amazon.ergo-1.0", ("low", "medium", "high", "xhigh", "max")),
+            ("us.amazon.ergo-1.0", ("low", "medium", "high", "xhigh", "max")),
         ),
     ),
 }
@@ -507,7 +518,7 @@ class Provider:
         return self.wildcard or model in self.models
 
     def sees_images(self, model: str) -> bool:
-        return WILDCARD in self.vision_models or model in self.vision_models
+        return covers(self.vision_models, model)
 
     @property
     def display(self) -> str:
@@ -522,9 +533,9 @@ class Provider:
         """这个型号在这家走哪条 wire protocol。与 responses.Transport.protocol_for
         同一规则（Messages 优先于 Responses，其余 chat）；放在这里是为了不构造
         client 也能回答——config --show 这类展示面不该为了报协议而 import SDK。"""
-        if WILDCARD in self.anthropic_models or model in self.anthropic_models:
+        if covers(self.anthropic_models, model):
             return ANTHROPIC
-        if WILDCARD in self.responses_models or model in self.responses_models:
+        if covers(self.responses_models, model):
             return RESPONSES
         return CHAT
 
@@ -824,14 +835,26 @@ class Registry:
 
                 headers = dict(p.headers) or None
                 if p.aws_region:
-                    key = None if p.api_key == IAM_PLACEHOLDER_KEY else p.api_key
-                    return messages.bedrock_client(p.aws_region, t, api_key=key, headers=headers)
+                    return messages.bedrock_client(p.aws_region, t, headers=headers)
                 return messages.client(p.base_url, p.api_key, t, headers=headers)
 
         #  snapshot 录制（XIAOYU_SNAPSHOT_RECORD）包在最外侧：录到的
         #  是传输层抹平协议差异之后、内核实际消费的 chunk 面
         from .snapshot import maybe_record
 
+        #  代理判定收口在 netproxy：回环直连、坏代理变量降级不炸
+        http_client = netproxy.http_client()
+        if provider.aws_region:
+            #  Bedrock 只走凭证链：OpenAI SDK 只会发 Bearer，SigV4 在这里补。
+            #  凭证推迟到第一个请求才取——解析路由、看协议都不该要求机器上有凭证
+            from .awsauth import SigV4Auth
+            from .messages import BEDROCK_EXTRA_HINT
+
+            http_client.auth = SigV4Auth(
+                provider.aws_region, "bedrock", extra_hint=BEDROCK_EXTRA_HINT, eager=False
+            )
+            #  固定服务端点不跟重定向，避免临时凭证头被转发到其它主机
+            http_client.follow_redirects = False
         self._clients[name] = maybe_record(
             wrap_transport(
                 _openai_class()(
@@ -839,8 +862,7 @@ class Registry:
                     api_key=provider.api_key,
                     timeout=self._timeout,
                     max_retries=0,
-                    #  代理判定收口在 netproxy：回环直连、坏代理变量降级不炸
-                    http_client=netproxy.http_client(),
+                    http_client=http_client,
                     #  自定义 header 只在声明了才传：没声明时构造参数与从前一个字节不差
                     **({"default_headers": dict(provider.headers)} if provider.headers else {}),
                 ),
@@ -1034,7 +1056,7 @@ class Registry:
             "has_key": auth == "key",
             "auth": auth,
             "vision": self.sees_images(model),
-            "tools": "text" if WILDCARD in provider.text_tool_models or route.model in provider.text_tool_models else "native",
+            "tools": "text" if covers(provider.text_tool_models, route.model) else "native",
             "context_limit": context_window(route.model),
             "effort_levels": list(accepted_efforts(provider.name, route.model)),
             "headers": list(provider.header_names),
@@ -1087,8 +1109,7 @@ NO_PROVIDER_HINT = (
     "       DEEPSEEK_API_KEY=<你的-deepseek-key>\n"
     "       （同理：MOONSHOT_API_KEY / QWEN_API_KEY / ZHIPU_API_KEY\n"
     "         / ANTHROPIC_API_KEY / OPENAI_API_KEY / XAI_API_KEY / GEMINI_API_KEY）\n"
-    "     AWS Bedrock 上的 Claude：AWS_BEARER_TOKEN_BEDROCK=<Bedrock API key>，或不要 key、\n"
-    "       只凭 AWS 凭证链：XIAOYU_BEDROCK_REGION=us-east-1\n"
+    "     AWS Bedrock 不要 key，只凭 AWS 凭证链：XIAOYU_BEDROCK_REGION=us-east-1\n"
     "  3. 走 OpenAI 兼容网关（LiteLLM、vLLM、各家官方 API…）：\n"
     "       XIAOYU_BASE_URL=https://<你的网关>/v1  +  XIAOYU_API_KEY=<key>\n"
     "       （本机 localhost 端点可以不给 key）\n"
@@ -1243,19 +1264,18 @@ def _make(name: str, config: Config, *, discover: bool = True) -> Provider | Non
 
     if preset := PRESETS.get(name):
         if preset.region_env:
-            #  区域型：有 key 用 key（Bearer），没 key 就要区域变量显式激活、凭据交给
-            #  AWS 默认链（是否真有凭证要到第一次请求才知道——SDK 会如实抛
-            #  NoCredentialsError / 403，不会悄悄换路由）
-            key = find_api_key(preset.key_envs)
-            region = bedrock_region() or (DEFAULT_BEDROCK_REGION if key else "")
+            #  区域型：区域变量显式激活，凭据交给 AWS 默认链（是否真有凭证要到第一次
+            #  请求才知道——如实报没有凭证 / 403，不会悄悄换路由）
+            region = bedrock_region()
             if not region:
                 return None
             return Provider(
                 preset.name,
-                f"https://bedrock-runtime.{region}.amazonaws.com",
-                key or IAM_PLACEHOLDER_KEY,
+                #  OpenAI 兼容面的根；Claude 一面的端点由 AnthropicBedrock 按区域自己拼
+                f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
+                IAM_PLACEHOLDER_KEY,
                 preset.models,
-                f"{preset.label}（{'API key' if key else 'IAM'}）{region}",
+                f"{preset.label}（IAM）{region}",
                 preset.responses_models,
                 preset.vision_models,
                 preset.anthropic_models,

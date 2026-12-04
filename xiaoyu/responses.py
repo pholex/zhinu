@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -56,6 +57,19 @@ SYNC_MAX_TOKENS = 16_000
 #  型号开了这条路——deepseek 就是 v4-flash 通、v4-pro 明确回"稍后开放"，
 #  而 v4-pro 恰恰是默认主模型，按家切会当场切死。
 WILDCARD = "*"
+
+
+def covers(patterns: tuple[str, ...], model: str) -> bool:
+    """型号清单（responses_models / anthropic_models / vision_models…）认不认这个型号。
+
+    三种写法：`*` = 整家；精确型号名；带 `*` 的通配模式（如 `*anthropic.*`）。
+    模式是给"一家端点上挂着几种协议、型号 id 又带区域前缀或 ARN"的场合用的
+    （Bedrock：`global.` / `us.` 前缀、推理 profile ARN），逐个列名字列不完。
+    大小写敏感，与精确比对一致。
+    """
+    if WILDCARD in patterns or model in patterns:
+        return True
+    return any("*" in p and fnmatch.fnmatchcase(model, p) for p in patterns)
 
 #  assistant 消息上的私有键：存这一轮的 reasoning item。下划线开头 = 内核私有，
 #  绝不出网（见 strip_private）。值的形状是 {"model": 产出它的模型, "items": [...]}
@@ -1001,11 +1015,11 @@ class Transport:
 
     def uses_text_tools(self, model: str) -> bool:
         """这个型号的工具调用走不走文本协议。声明纪律同 responses_models。"""
-        return WILDCARD in self.text_tool_models or model in self.text_tool_models
+        return covers(self.text_tool_models, model)
 
     def signs_tools(self, model: str) -> bool:
         """这个型号的工具调用重放是否必须带 thought_signature。"""
-        return WILDCARD in self.signature_models or model in self.signature_models
+        return covers(self.signature_models, model)
 
     def tool_mode_for(self, model: str) -> str:
         from .textcalls import NATIVE, TEXT
@@ -1014,11 +1028,11 @@ class Transport:
 
     def speaks_responses(self, model: str) -> bool:
         """这个型号走不走 Responses。裸名比对——全限定名在解析时早已剥掉前缀。"""
-        return WILDCARD in self.responses_models or model in self.responses_models
+        return covers(self.responses_models, model)
 
     def speaks_anthropic(self, model: str) -> bool:
         """这个型号走不走 Anthropic Messages。声明纪律同 responses_models。"""
-        return WILDCARD in self.anthropic_models or model in self.anthropic_models
+        return covers(self.anthropic_models, model)
 
     def protocol_for(self, model: str) -> str:
         if self.speaks_anthropic(model):

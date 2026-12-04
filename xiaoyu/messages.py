@@ -796,21 +796,19 @@ BEDROCK_EXTRA_HINT = (
 def bedrock_client(
     region: str,
     timeout: float | httpx2.Timeout,
-    api_key: str | None = None,
     headers: dict[str, str] | None = None,
 ) -> Any:
     """构造 Bedrock client（同 SDK 的 AnthropicBedrock）。
 
-    api_key 给了就是 Bedrock API key（Bearer 头，不要 botocore）；没给则凭据不经
-    小羽：SDK 每个请求用 botocore 的默认链（环境变量 / profile / SSO / 容器与
-    实例角色）取凭证并做 SigV4。region 决定端点 bedrock-runtime.{region}；
+    凭据不经小羽：SDK 每个请求用 botocore 的默认链（环境变量 / profile / SSO /
+    容器与实例角色）取凭证并做 SigV4。region 决定端点 bedrock-runtime.{region}；
     模型 id 由调用方按 Bedrock 的写法给（推理 profile 或 ARN），这里不改名。
     没有凭证时 SDK 如实抛错（botocore NoCredentialsError），classify 判 fatal——
     不会被当成瞬时错误重试、也不会换到别家。
     """
     import importlib.util
 
-    if api_key is None and importlib.util.find_spec("botocore") is None:
+    if importlib.util.find_spec("botocore") is None:
         from .config import MissingConfig
 
         raise MissingConfig(BEDROCK_EXTRA_HINT)
@@ -818,11 +816,16 @@ def bedrock_client(
 
     from . import netproxy
 
-    return anthropic.AnthropicBedrock(
-        api_key=api_key,
+    client = anthropic.AnthropicBedrock(
         aws_region=region,
         timeout=timeout,
         max_retries=0,
         http_client=netproxy.http_client("anthropic"),
         **({"default_headers": dict(headers)} if headers else {}),
     )
+    #  SDK 会自己读 AWS_BEARER_TOKEN_BEDROCK 当 Bearer key 用，而且**空串也算**：
+    #  .env 里留一行 `AWS_BEARER_TOKEN_BEDROCK=` 就会发出 `Authorization: Bearer `
+    #  （h11 当场拒收，报出来是不知所云的"连接错误"）。Bedrock 只走凭证链
+    #  （见 providers.PRESETS 的 bedrock 条目），这里把 SDK 读到的 key 一律作废
+    client.api_key = None
+    return client

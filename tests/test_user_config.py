@@ -197,8 +197,8 @@ class LoadDotenvChainTest(IsolatedConfigTest):
 
 
 def _wizard_direct_prompts() -> int:
-    """向导在直连环节会问几次：普通厂商问一次 key；区域型（Bedrock）问 key 再问区域。"""
-    return sum(2 if preset.region_env else 1 for preset in providers.PRESETS.values())
+    """向导在直连环节会问几次：普通厂商问一次 key；区域型（Bedrock）没有 key，只问一次区域。"""
+    return len(providers.PRESETS)
 
 
 class ConfigCommandTest(IsolatedConfigTest):

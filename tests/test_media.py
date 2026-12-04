@@ -632,6 +632,16 @@ class PresetDeclarationTest(unittest.TestCase):
                     with self.subTest(preset=name, field=field, model=declared):
                         if declared == providers.WILDCARD:
                             continue
+                        if "*" in declared:
+                            #  通配模式是给 `provider/<id>` 点名的不在册型号用的，没法逐个
+                            #  对在册名单；但也不许凭空出现——要么盖得住某个在册型号，
+                            #  要么与同一家的协议声明（anthropic_models）是同一条模式
+                            self.assertTrue(
+                                any(providers.covers((declared,), m) for m in preset.models)
+                                or declared in preset.anthropic_models,
+                                "通配模式既不覆盖在册型号，也不对应协议声明",
+                            )
+                            continue
                         self.assertIn(declared, preset.models)
 
 

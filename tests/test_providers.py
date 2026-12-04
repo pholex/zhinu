@@ -103,12 +103,12 @@ class TestApiKeyReferences(ProviderTestCase):
                         keychain.assert_called_once_with("TEST_GATEWAY_TOKEN")
 
     def test_direct_provider_uses_referenced_keychain_secret(self):
-        with isolated_env({"AWS_BEARER_TOKEN_BEDROCK": "${env:TEST_BEDROCK_TOKEN}"}), mock.patch(
+        with isolated_env({"DEEPSEEK_API_KEY": "${env:TEST_DEEPSEEK_TOKEN}"}), mock.patch(
             "xiaoyu.config._read_from_keychain",
-            side_effect=lambda name: "fixture-bedrock" if name == "TEST_BEDROCK_TOKEN" else None,
+            side_effect=lambda name: "fixture-deepseek" if name == "TEST_DEEPSEEK_TOKEN" else None,
         ):
             registry = providers.build(config(base_url=""))
-            self.assertEqual(registry.get("bedrock").api_key, "fixture-bedrock")
+            self.assertEqual(registry.get("deepseek").api_key, "fixture-deepseek")
 
     def test_reference_chain_resolves_and_cycles_fail(self):
         with isolated_env({"XIAOYU_API_KEY": "${env:FIRST}", "FIRST": "${SECOND}", "SECOND": "fixture-secret"}):
@@ -737,7 +737,9 @@ class TestCrossProviderFallback(ProviderTestCase):
 class TestBedrock(ProviderTestCase):
     """Bedrock 直连：没有 key，激活信号是区域变量；client 走 AWS 凭证链。不出网。"""
 
-    MODEL = "global.anthropic.claude-fable-5-1"
+    MODEL = "global.amazon.ergo-1.0"
+    #  不在册、用 bedrock/ 前缀点名的 Claude：同一家端点上的另一种协议
+    CLAUDE = "global.anthropic.claude-opus-5-5"
 
     def test_not_registered_without_region(self) -> None:
         with isolated_env({"XIAOYU_API_KEY": "k"}):
@@ -751,13 +753,59 @@ class TestBedrock(ProviderTestCase):
         bedrock = registry.get("bedrock")
         assert bedrock is not None
         self.assertEqual(bedrock.aws_region, "us-west-2")
-        self.assertEqual(bedrock.base_url, "https://bedrock-runtime.us-west-2.amazonaws.com")
+        self.assertEqual(bedrock.base_url, "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1")
         self.assertIn("us-west-2", bedrock.display)
         self.assertEqual(bedrock.models, (self.MODEL,))
         route = registry.resolve(self.MODEL)
         self.assertEqual((route.provider, route.model), ("bedrock", self.MODEL))
-        self.assertTrue(registry.sees_images(self.MODEL))
-        self.assertEqual(route.client.protocol_for(self.MODEL), providers.ANTHROPIC)
+        self.assertFalse(registry.sees_images(self.MODEL), "Ergo-1.0 只收文本")
+        self.assertEqual(route.client.protocol_for(self.MODEL), providers.RESPONSES)
+
+    def test_protocol_follows_the_model_id_not_the_provider(self) -> None:
+        """同一家端点两种协议：Ergo 走 Responses，Claude 走原生 Messages（且能收图），
+        区域前缀与推理 profile ARN 两种写法都要认；其余型号取默认的 chat。"""
+        with isolated_env({"XIAOYU_BEDROCK_REGION": "us-east-1"}):
+            registry = providers.build(config(base_url=""))
+        bedrock = registry.get("bedrock")
+        assert bedrock is not None
+        arn = "arn:aws:bedrock:us-east-1:1:inference-profile/"
+        expected = {
+            self.MODEL: (providers.RESPONSES, False),
+            "us.amazon.ergo-1.0": (providers.RESPONSES, False),
+            arn + "global.amazon.ergo-1.0": (providers.RESPONSES, False),
+            self.CLAUDE: (providers.ANTHROPIC, True),
+            "us.anthropic.claude-opus-5-5": (providers.ANTHROPIC, True),
+            arn + "global.anthropic.claude-opus-5-5": (providers.ANTHROPIC, True),
+            "us.meta.some-model-v1:0": (providers.CHAT, False),
+        }
+        for name, (protocol, vision) in expected.items():
+            route = registry.resolve(f"bedrock/{name}")
+            self.assertEqual(bedrock.protocol_for(name), protocol, name)
+            self.assertEqual(route.client.protocol_for(name), protocol, name)
+            self.assertEqual(bedrock.sees_images(name), vision, name)
+
+    def test_iam_openai_client_signs_lazily_and_never_follows_redirects(self) -> None:
+        """/openai/v1 这一面要补 SigV4；构造 client 不取凭证
+        （解析路由不该要求机器上有 AWS 凭证），也不跟重定向。"""
+        from xiaoyu.awsauth import SigV4Auth
+
+        with isolated_env({"XIAOYU_BEDROCK_REGION": "eu-west-1"}):
+            registry = providers.build(config(base_url=""))
+            with mock.patch("botocore.session.get_session", side_effect=AssertionError("构造时不该取凭证")):
+                http = registry.resolve(self.MODEL).client._inner._client
+        self.assertIsInstance(http.auth, SigV4Auth)
+        self.assertEqual((http.auth.service, http.auth.region), ("bedrock", "eu-west-1"))
+        self.assertFalse(http.follow_redirects)
+
+    def test_blank_env_key_never_becomes_an_empty_bearer_header(self) -> None:
+        """.env 里留一行空的 AWS_BEARER_TOKEN_BEDROCK= 时：SDK 自己会读这个环境变量
+        并把空串当 key（发出 `Bearer ` 被拒，表现为连接错误），必须作废。"""
+        from xiaoyu import messages
+
+        with mock.patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": ""}):
+            with mock.patch("importlib.util.find_spec", return_value=object()):
+                client = messages.bedrock_client("us-east-1", 30.0)
+        self.assertIsNone(client.api_key)
 
     def test_shorthand_means_default_region(self) -> None:
         for raw in ("1", "true", "Default"):
@@ -793,38 +841,29 @@ class TestBedrock(ProviderTestCase):
 
         with mock.patch.object(anthropic, "AnthropicBedrock", FakeBedrock):
             with mock.patch("importlib.util.find_spec", return_value=object()):
-                client = registry.resolve(self.MODEL).client.anthropic_client()
+                client = registry.resolve(f"bedrock/{self.CLAUDE}").client.anthropic_client()
         self.assertIsInstance(client, FakeBedrock)
         self.assertEqual(made[0]["aws_region"], "ap-northeast-1")
         self.assertEqual(made[0]["max_retries"], 0)
-        self.assertIsNone(made[0]["api_key"], "凭据走 AWS 链，绝不把占位 key 交给 SDK")
+        self.assertNotIn("api_key", made[0], "凭据走 AWS 链，绝不把占位 key 交给 SDK")
 
-    def test_api_key_alone_activates_with_default_region(self) -> None:
-        """有 Bedrock API key 就注册（同其它直连：key 即开关），区域缺省 us-east-1；
-        只认 AWS 官方名 AWS_BEARER_TOKEN_BEDROCK；有 key 时不要求 botocore。"""
-        #  留一个网关，Registry 才建得起来；断言的是 bedrock 这一家不在
-        with isolated_env({"BEDROCK_MANTLE_API_KEY": "ABSK-test", "XIAOYU_API_KEY": "k"}):
-            self.assertIsNone(providers.build(config()).get("bedrock"), "非官方旧名不认")
-        for env_name in ("AWS_BEARER_TOKEN_BEDROCK",):
-            with isolated_env({env_name: "ABSK-test"}):
-                registry = providers.build(config(base_url=""))
+    def test_bedrock_api_key_is_not_a_credential(self) -> None:
+        """Bedrock 只走凭证链：长期 Bearer key 既不激活这一家，也不会被交给任何 client。"""
+        with isolated_env({"AWS_BEARER_TOKEN_BEDROCK": "ABSK-test", "XIAOYU_API_KEY": "k"}):
+            self.assertIsNone(providers.build(config()).get("bedrock"), "有 key 没区域：不注册")
+        with isolated_env({"AWS_BEARER_TOKEN_BEDROCK": "ABSK-test", "XIAOYU_BEDROCK_REGION": "us-east-1"}):
+            registry = providers.build(config(base_url=""))
             bedrock = registry.get("bedrock")
-            assert bedrock is not None, env_name
-            self.assertEqual(bedrock.aws_region, "us-east-1")
-            self.assertIn("API key", bedrock.display)
-            made: list[dict] = []
+            assert bedrock is not None
+            self.assertEqual(bedrock.api_key, providers.IAM_PLACEHOLDER_KEY)
+            self.assertIn("IAM", bedrock.display)
+            from xiaoyu import messages
+            from xiaoyu.awsauth import SigV4Auth
 
-            class FakeBedrock:
-                def __init__(self, **kw) -> None:
-                    made.append(kw)
-
-            import anthropic
-
-            with mock.patch.object(anthropic, "AnthropicBedrock", FakeBedrock):
-                with mock.patch("importlib.util.find_spec", return_value=None):
-                    registry.resolve(self.MODEL).client.anthropic_client()
-            self.assertEqual(made[0]["api_key"], "ABSK-test")
-            self.assertEqual(made[0]["aws_region"], "us-east-1")
+            self.assertIsInstance(registry.resolve(self.MODEL).client._inner._client.auth, SigV4Auth)
+            with mock.patch("importlib.util.find_spec", return_value=object()):
+                claude = messages.bedrock_client("us-east-1", 30.0)
+        self.assertIsNone(claude.api_key, "SDK 自己从环境读到的 key 必须作废")
 
     def test_region_ignores_aws_cli_and_legacy_variables(self) -> None:
         """区域只认 XIAOYU_BEDROCK_REGION：AWS_REGION 是 aws cli 的（几乎每台 AWS
@@ -840,8 +879,6 @@ class TestBedrock(ProviderTestCase):
             self.assertEqual(providers.bedrock_region(), "")
             registry = providers.build(config())
             self.assertIsNone(registry.get("bedrock"))
-        with isolated_env({"AWS_REGION": "us-west-2", "AWS_BEARER_TOKEN_BEDROCK": "ABSK-test"}):
-            self.assertEqual(providers.build(config(base_url="")).get("bedrock").aws_region, "us-east-1")
 
     def test_missing_botocore_is_a_readable_error(self) -> None:
         from xiaoyu import messages
@@ -853,17 +890,22 @@ class TestBedrock(ProviderTestCase):
 
     def test_effort_is_clamped_to_measured_levels(self) -> None:
         order = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-        self.assertEqual(providers.effort_for("bedrock", self.MODEL, "none", order), "low")
-        self.assertEqual(providers.effort_for("bedrock", self.MODEL, "max", order), "max")
+        for model in (self.MODEL, "us.amazon.ergo-1.0"):
+            self.assertEqual(providers.effort_for("bedrock", model, "none", order), "low", model)
+            self.assertEqual(providers.effort_for("bedrock", model, "minimal", order), "low", model)
+            self.assertEqual(providers.effort_for("bedrock", model, "max", order), "max", model)
 
     def test_context_window_sees_through_bedrock_prefixes(self) -> None:
         from xiaoyu.config import FALLBACK_CONTEXT_LIMIT, context_window
 
         for name in (
             self.MODEL,
+            "us.amazon.ergo-1.0",
+            "bedrock/global.amazon.ergo-1.0",
+            self.CLAUDE,
             "us.anthropic.claude-opus-5-5",
             "anthropic.claude-sonnet-5-5",
-            "bedrock/global.anthropic.claude-fable-5-1",
+            "bedrock/global.anthropic.claude-opus-5-5",
             "arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5",
         ):
             self.assertEqual(context_window(name), 1_000_000, name)
@@ -875,14 +917,13 @@ class TestBedrock(ProviderTestCase):
 
     def test_aws_credentials_are_not_stripped_from_subprocess_env(self) -> None:
         """AWS 凭证与区域变量不进子进程密钥剥除名单：容器里 agent 跑 aws CLI
-        就靠这些变量；只剥 Bedrock API key。"""
+        就靠这些变量。Bedrock API key 小羽不用，也就不归它管，与其它 AWS 变量一视同仁。"""
         from xiaoyu.tools import non_inheritable_env_names
 
         names = non_inheritable_env_names()
-        for name in ("AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "XIAOYU_BEDROCK_REGION"):
+        for name in ("AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "XIAOYU_BEDROCK_REGION",
+                     "AWS_BEARER_TOKEN_BEDROCK"):
             self.assertNotIn(name, names)
-        #  Bedrock API key 是小羽自己的密钥，照常剥
-        self.assertIn("AWS_BEARER_TOKEN_BEDROCK", names)
 
 
 class TestEffortPerModel(ProviderTestCase):

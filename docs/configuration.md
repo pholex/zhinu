@@ -38,32 +38,31 @@ GEMINI_API_KEY=<key>
 
 每家走哪种 wire 协议（chat completions / Responses / Anthropic Messages）、哪些型号能看图，都是按型号内置好的，不用管。
 
-### AWS Bedrock：AWS 凭证链或 Bedrock API key
+### AWS Bedrock：只凭 AWS 凭证链
 
-Bedrock 直连走 bedrock-runtime 的原生 Messages 协议，两种鉴权任选：
+Bedrock 直连走 bedrock-runtime，内置型号是 Amazon Ergo-1.0（`global.amazon.ergo-1.0`，1M 窗口，只收文本）。鉴权只走 AWS 凭证链，不需要任何 key：
 
 ```ini
-# ① 只凭 AWS 凭证链（IAM 执行角色 / profile / SSO），不需要任何 key——AWS 容器里的自然形态
+# 凭据来自 AWS 凭证链（IAM 执行角色 / profile / SSO）——AWS 容器里的自然形态
 XIAOYU_BEDROCK_REGION=us-east-1        # 激活信号 = 区域；写 1 / default 等价于 us-east-1
-# ② Bedrock API key（控制台生成的长期 key）：找到 key 即激活，区域缺省 us-east-1
-AWS_BEARER_TOKEN_BEDROCK=<key>         # AWS 官方变量名
-XIAOYU_MODEL=global.anthropic.claude-fable-5-1
+XIAOYU_MODEL=global.amazon.ergo-1.0
 ```
 
 ```sh
-pip install 'xiaoyu-agent[bedrock]'     # 仅 ① 需要：SigV4 签名要 botocore；缺包时首个请求前会提示
+pip install 'xiaoyu-agent[bedrock]'     # SigV4 签名要 botocore；缺包时首个请求前会提示
 ```
 
 要点：
 
-- 有 key 用 key，没 key 走凭证链。① **必须显式设区域**，不自动嗅探 AWS 凭证——机器上有 AWS profile 不等于想让模型请求走 Bedrock。
+- **必须显式设区域**，不自动嗅探 AWS 凭证——机器上有 AWS profile 不等于想让模型请求走 Bedrock。
 - 区域只认 `XIAOYU_BEDROCK_REGION`，刻意不读 aws cli 的 `AWS_REGION` / `AWS_DEFAULT_REGION`（几乎每台 AWS 机器都有，读了等于有 AWS 环境就自动换路由）。
 - Bedrock 有 bedrock-runtime 与 Bedrock Mantle 两种端点，这里走的是 runtime。
-- 内置型号只有 `global.anthropic.claude-fable-5-1`（anthropic 直连已有的 opus-5-5 / sonnet-5-5 不重复收）。其它推理 profile 或 ARN 用显式寻址：`/model bedrock/us.anthropic.claude-opus-5-5`。
-- 模型 id 要用**推理 profile**（`global.` / `us.` / `eu.` 前缀）——裸 id `anthropic.claude-fable-5-1` 在 Bedrock 上不能按需调用，会 400。
+- 内置型号只有 `global.amazon.ergo-1.0`。其它推理 profile 或 ARN 用显式寻址：`/model bedrock/us.amazon.ergo-1.0`、`/model bedrock/us.anthropic.claude-opus-5-5`。
+- 协议按型号 id 自动选：Ergo 走 OpenAI 兼容面（`/openai/v1`）的 Responses；id 里带 `anthropic.` 的 Claude 走原生 Messages，能收图；其余型号走 `/openai/v1` 的 chat completions（未逐个实测）。
+- 模型 id 要用**推理 profile**（`global.` / `us.` / `eu.` 前缀）——裸 id（`amazon.ergo-1.0`、`anthropic.claude-…`）在 Bedrock 上不能按需调用，会 400。
 - 没有凭证、模型未开通、区域不支持时如实报错（NoCredentials / 403 / 400），不会悄悄换到别的模型；换路由仍只按 `XIAOYU_FALLBACK_MODELS` 的显式降级链走。
-- 本机验证：`AWS_PROFILE=<profile> XIAOYU_BEDROCK_REGION=us-east-1 xiaoyu -m global.anthropic.claude-fable-5-1`。
-- 也认 `AWS_BEARER_TOKEN_BEDROCK`（Bedrock API key）——anthropic SDK 会优先用它代替 SigV4。
+- 本机验证：`AWS_PROFILE=<profile> XIAOYU_BEDROCK_REGION=us-east-1 xiaoyu -m global.amazon.ergo-1.0`。
+- **不认 Bedrock API key**（`AWS_BEARER_TOKEN_BEDROCK`）：那是一把不过期、不绑身份的长期令牌，不如凭证链的短期凭证安全。环境里留着这个变量也不会被读取或发送。
 
 ## 网关
 
@@ -91,8 +90,7 @@ XIAOYU_API_KEY=<key>
 | `XIAOYU_EXPLORE_MCP_TOOLS` | 空 | explore 可使用的代码检索 MCP 工具完整名称，逗号分隔、精确匹配；复用父会话连接与授权，不接受通配符。仅选择定义、引用、类型、诊断等查询工具；清空恢复仅文件检索。 |
 | `XIAOYU_BASE_URL` | — | OpenAI 兼容网关端点 |
 | `XIAOYU_API_KEY` | — | 网关 key（也认 `LITELLM_API_KEY`）；支持 `${env:变量名}` 引用环境变量或同名 Keychain，见下方「密钥引用」 |
-| `XIAOYU_BEDROCK_REGION` | —（有 key 时 `us-east-1`） | AWS Bedrock 区域，设了即激活 IAM 路线（`1` / `default` = `us-east-1`）；见上方"AWS Bedrock" |
-| `AWS_BEARER_TOKEN_BEDROCK` | — | Bedrock API key（AWS 官方变量名），找到即激活 Bedrock 直连 |
+| `XIAOYU_BEDROCK_REGION` | — | AWS Bedrock 区域，设了即激活 Bedrock 直连（`1` / `default` = `us-east-1`）；见上方"AWS Bedrock" |
 | `XIAOYU_FALLBACK_MODELS` | —（不降级） | 备用模型链，逗号分隔；按错误分类决定重试或切换，切换原因写入会话日志。委托出去的子 agent（含 explore、七襄、斗巧、宸枢成员）沿用同一条链，即使那次委托另外点名了模型 |
 | `XIAOYU_PROVIDERS` | 直连 → 网关 | 覆盖 provider 优先级（如 `gateway,deepseek` = 临时全走网关） |
 | `XIAOYU_VISION_MODELS` | — | 网关后面挂的视觉模型点名（`*` = 一律放行） |
@@ -253,11 +251,11 @@ XIAOYU_BEDROCK_REGION=us-east-1
 
 搜索使用 `bedrock-mantle.<区域>.api.aws/openai/v1` 的 Responses API，模型为
 `openai.gpt-6-luna`；现有 Bedrock 主对话仍走自己的模型与协议。
-鉴权复用 `AWS_BEARER_TOKEN_BEDROCK`；没配置 token 时使用 AWS 默认凭证链
-（支持 `AWS_PROFILE`），这条 IAM 路径需要可选依赖 `pip install 'xiaoyu-agent[bedrock]'`。
+鉴权使用 AWS 默认凭证链（支持 `AWS_PROFILE`），需要可选依赖
+`pip install 'xiaoyu-agent[bedrock]'`。
 
 调用身份需要 `bedrock-mantle:CreateInference` 与 `bedrock-websearch:InvokeSearch`、
-`bedrock-websearch:InvokeFetch`；使用 bearer token 时还需 `bedrock-mantle:CallWithBearerToken`。
+`bedrock-websearch:InvokeFetch`。
 工具固定发送 `external_web_access=false`，
 只查询 AWS 索引与缓存，不要求 `bedrock-websearch:ExternalWebAccess`。
 未注册 Bedrock 时不挂载工具；缺凭证、权限不足或未返回搜索证据时明确报错，
@@ -603,7 +601,7 @@ XIAOYU_PROVIDER_STEPFUN_HEADERS=X-Title=xiaoyu;Authorization=Bearer ${env:RELAY_
 
 ```ini
 XIAOYU_API_KEY=${env:LITELLM_API_KEY}
-AWS_BEARER_TOKEN_BEDROCK=${env:MY_BEDROCK_TOKEN}
+DEEPSEEK_API_KEY=${env:MY_DEEPSEEK_TOKEN}
 ```
 
 网关、内置直连与自定义 provider 的 API key 都支持这套语法，也接受 `${变量名}`。
