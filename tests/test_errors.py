@@ -256,6 +256,23 @@ class AuthHintTest(unittest.TestCase):
                 self.assertIn("IP 白名单", hint)
                 self.assertIn("key 本身未必有问题", hint)
 
+    def test_openai_measured_sample(self):
+        """2026-12-04 实测：把出口 IP 从 key 的白名单里删掉后直连 openai 的真实返回。"""
+        from xiaoyu.errors import ip_restricted
+
+        body = {"message": "Your IP is not authorized to make this request.",
+                "type": "invalid_request_error", "code": "ip_not_authorized", "param": None}
+        measured = openai.AuthenticationError(
+            "Error code: 401 - " + body["message"], response=_response(401), body=body
+        )
+        self.assertTrue(ip_restricted(measured))
+        self.assertIn("key 本身未必有问题", classify(measured).hint)
+        #  错误码单独也够：正文换成没有任何线索的话照样认得
+        by_code = openai.AuthenticationError("request rejected", response=_response(401), body=body)
+        self.assertTrue(ip_restricted(by_code))
+        self.assertFalse(ip_restricted(openai.AuthenticationError("bad key", response=_response(401), body=None)))
+        self.assertFalse(ip_restricted(ValueError("IP not in whitelist")), "不是鉴权失败就不算")
+
     def test_plain_auth_failure_still_mentions_the_allowlist_possibility(self):
         """有的端点被来源限制拦下时只回"key 无效"，正文没有线索——通用提示要兜住。"""
         for message, status in (
