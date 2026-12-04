@@ -25,10 +25,11 @@ XIAOYU_MODEL=kimi-k3.1-pro xiaoyu
 
 ## 直连厂商
 
-内置直连：deepseek / moonshot / qwen / zhipu / anthropic / gemini / openai / xai，以及 AWS Bedrock（只凭 AWS 凭证，见下方）。**键名一律用厂商原生名**（别家工具已配过的直接复用）：
+内置直连：deepseek / minimax / moonshot / qwen / zhipu / anthropic / gemini / openai / xai，以及 AWS Bedrock（只凭 AWS 凭证，见下方）。**键名一律用厂商原生名**（别家工具已配过的直接复用）：
 
 ```ini
 DEEPSEEK_API_KEY=<key>
+MINIMAX_API_KEY=<key>
 MOONSHOT_API_KEY=<key>
 OPENAI_API_KEY=<key>
 ANTHROPIC_API_KEY=<key>
@@ -564,14 +565,14 @@ stderr，否则取 stdout，并继续遵守理由长度上限。放行的纯文�
 `<NAME>` 自取，大写：
 
 ```ini
-XIAOYU_PROVIDER_MINIMAX_BASE_URL=https://api.minimaxi.com/v1
-XIAOYU_PROVIDER_MINIMAX_API_KEY=<key>
-XIAOYU_PROVIDER_MINIMAX_MODELS=minimax-m2,minimax-m2-turbo   # 留空 = 通配；auto = 本机端点自动发现
-XIAOYU_PROVIDER_MINIMAX_PROTOCOL=responses                   # 默认 chat；可选 anthropic
-XIAOYU_PROVIDER_MINIMAX_VISION=*                             # 声明视觉能力，默认不发图
-XIAOYU_PROVIDER_MINIMAX_TOOLS=text                           # 默认 native；端点不会 function calling 时设 text
-XIAOYU_PROVIDER_MINIMAX_SIGNATURES=*                         # 工具调用重放需带回 thought_signature 的型号（Gemini 系端点用；仅 chat 协议生效，配上 PROTOCOL=responses/anthropic 会出声忽略）
-XIAOYU_PROVIDER_MINIMAX_HEADERS=X-Title=xiaoyu;Authorization=Bearer ${env:RELAY_TOKEN}   # 随每个请求附带的自定义 header，分号分隔
+XIAOYU_PROVIDER_STEPFUN_BASE_URL=https://api.stepfun.com/v1
+XIAOYU_PROVIDER_STEPFUN_API_KEY=<key>
+XIAOYU_PROVIDER_STEPFUN_MODELS=step-3,step-3-mini           # 留空 = 通配；auto = 本机端点自动发现
+XIAOYU_PROVIDER_STEPFUN_PROTOCOL=responses                   # 默认 chat；可选 anthropic
+XIAOYU_PROVIDER_STEPFUN_VISION=*                             # 声明视觉能力，默认不发图
+XIAOYU_PROVIDER_STEPFUN_TOOLS=text                           # 默认 native；端点不会 function calling 时设 text
+XIAOYU_PROVIDER_STEPFUN_SIGNATURES=*                         # 工具调用重放需带回 thought_signature 的型号（Gemini 系端点用；仅 chat 协议生效，配上 PROTOCOL=responses/anthropic 会出声忽略）
+XIAOYU_PROVIDER_STEPFUN_HEADERS=X-Title=xiaoyu;Authorization=Bearer ${env:RELAY_TOKEN}   # 随每个请求附带的自定义 header，分号分隔
 ```
 
 `_HEADERS`：中转站要求的额外头（站点标识、`Authorization: Bearer` 这类与 SDK 默认鉴权形态不同的头……）。格式 `Name=value;Name2=value2`，分号分隔，值里允许再出现 `=`；值可写 `${env:VAR}`（也认 `${VAR}`）引用环境变量或 macOS Keychain 同名条目，令牌不必明文进配置——引用没兑现的那个 header 会被出声丢掉，不会把 `${env:…}` 字面量发上游。三条协议（chat / responses / anthropic）的 client 都带上，SDK 把它们合并在自家鉴权头之后，所以能盖过默认的 `x-api-key` 形态。`config --show` 与 `doctor` 只显示 header 的**名字**，值永不出现。
