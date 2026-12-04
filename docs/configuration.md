@@ -39,14 +39,14 @@ GEMINI_API_KEY=<key>
 
 ### AWS Bedrock：AWS 凭证链或 Bedrock API key
 
-Bedrock 直连走 bedrock-runtime 的原生 Messages 协议，两种鉴权任选：
+Bedrock 直连走 bedrock-runtime，内置型号是 Amazon Ergo-1.0（`global.amazon.ergo-1.0`，1M 窗口，只收文本）。两种鉴权任选：
 
 ```ini
 # ① 只凭 AWS 凭证链（IAM 执行角色 / profile / SSO），不需要任何 key——AWS 容器里的自然形态
 XIAOYU_BEDROCK_REGION=us-east-1        # 激活信号 = 区域；写 1 / default 等价于 us-east-1
 # ② Bedrock API key（控制台生成的长期 key）：找到 key 即激活，区域缺省 us-east-1
 AWS_BEARER_TOKEN_BEDROCK=<key>         # AWS 官方变量名
-XIAOYU_MODEL=global.anthropic.claude-fable-5-1
+XIAOYU_MODEL=global.amazon.ergo-1.0
 ```
 
 ```sh
@@ -58,11 +58,12 @@ pip install 'xiaoyu-agent[bedrock]'     # 仅 ① 需要：SigV4 签名要 botoc
 - 有 key 用 key，没 key 走凭证链。① **必须显式设区域**，不自动嗅探 AWS 凭证——机器上有 AWS profile 不等于想让模型请求走 Bedrock。
 - 区域只认 `XIAOYU_BEDROCK_REGION`，刻意不读 aws cli 的 `AWS_REGION` / `AWS_DEFAULT_REGION`（几乎每台 AWS 机器都有，读了等于有 AWS 环境就自动换路由）。
 - Bedrock 有 bedrock-runtime 与 Bedrock Mantle 两种端点，这里走的是 runtime。
-- 内置型号只有 `global.anthropic.claude-fable-5-1`（anthropic 直连已有的 opus-5-5 / sonnet-5-5 不重复收）。其它推理 profile 或 ARN 用显式寻址：`/model bedrock/us.anthropic.claude-opus-5-5`。
-- 模型 id 要用**推理 profile**（`global.` / `us.` / `eu.` 前缀）——裸 id `anthropic.claude-fable-5-1` 在 Bedrock 上不能按需调用，会 400。
+- 内置型号只有 `global.amazon.ergo-1.0`。其它推理 profile 或 ARN 用显式寻址：`/model bedrock/us.amazon.ergo-1.0`、`/model bedrock/us.anthropic.claude-opus-5-5`。
+- 协议按型号 id 自动选：Ergo 走 OpenAI 兼容面（`/openai/v1`）的 Responses；id 里带 `anthropic.` 的 Claude 走原生 Messages，能收图；其余型号走 `/openai/v1` 的 chat completions（未逐个实测）。
+- 模型 id 要用**推理 profile**（`global.` / `us.` / `eu.` 前缀）——裸 id（`amazon.ergo-1.0`、`anthropic.claude-…`）在 Bedrock 上不能按需调用，会 400。
 - 没有凭证、模型未开通、区域不支持时如实报错（NoCredentials / 403 / 400），不会悄悄换到别的模型；换路由仍只按 `XIAOYU_FALLBACK_MODELS` 的显式降级链走。
-- 本机验证：`AWS_PROFILE=<profile> XIAOYU_BEDROCK_REGION=us-east-1 xiaoyu -m global.anthropic.claude-fable-5-1`。
-- 也认 `AWS_BEARER_TOKEN_BEDROCK`（Bedrock API key）——anthropic SDK 会优先用它代替 SigV4。
+- 本机验证：`AWS_PROFILE=<profile> XIAOYU_BEDROCK_REGION=us-east-1 xiaoyu -m global.amazon.ergo-1.0`。
+- 也认 `AWS_BEARER_TOKEN_BEDROCK`（Bedrock API key）——配了就优先用它代替 SigV4；留空等于没配，照走凭证链。
 
 ## 网关
 

@@ -47,6 +47,7 @@ CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("glm-5", 1_000_000),  # 5.2 ~ 5.4 均 1M（5.4 为现役直连型号）
     ("kimi-k3", 1_048_576),  # k3 / k3.1-pro（现役直连）均 1M，前缀覆盖
     ("qwen3.8-max", 1_000_000),
+    ("ergo-", 1_000_000),  # Bedrock 上的 Amazon Ergo-1.0（官方模型卡：1M 窗口、128K 输出）
     #  海外直连（前缀按序匹配：haiku 的 200K 例外必须排在通配 claude- 之前）
     ("claude-haiku", 200_000),
     ("claude-", 1_000_000),  # opus-5 / sonnet-5 / fable-5 均 1M（官方文档 2026-08）
@@ -68,23 +69,25 @@ FALLBACK_CONTEXT_LIMIT = 180_000
 
 
 #  Bedrock 写法的模型 id：`[geo.]anthropic.claude-…`（geo = global / us / eu / apac…）。
-#  查窗口表前剥掉这一段，让 global.anthropic.claude-fable-5-1 落进 claude- 的 1M
-#  而不是 180K 兜底。只认 anthropic. 这一个厂商段：别家在 Bedrock 上的 id
-#  （deepseek.v3.2 / moonshotai.kimi-k3）与表里的前缀本就对不上，剥了也没用
-_BEDROCK_VENDOR_SEGMENT = "anthropic."
+#  查窗口表前剥掉这一段，让 global.anthropic.claude-fable-5-1 落进 claude- 的 1M、
+#  global.amazon.ergo-1.0 落进 ergo- 的 1M，而不是 180K 兜底。只认这两个厂商段：
+#  别家在 Bedrock 上的 id（deepseek.v3.2 / moonshotai.kimi-k3）与表里的前缀本就
+#  对不上，剥了也没用
+_BEDROCK_VENDOR_SEGMENTS = ("anthropic.", "amazon.")
 
 
 def _bare_model_name(model: str) -> str:
     bare = model.rsplit("/", 1)[-1]
-    head, sep, rest = bare.partition(_BEDROCK_VENDOR_SEGMENT)
-    if sep and (not head or (head.endswith(".") and head.count(".") == 1)):
-        return rest
+    for segment in _BEDROCK_VENDOR_SEGMENTS:
+        head, sep, rest = bare.partition(segment)
+        if sep and (not head or (head.endswith(".") and head.count(".") == 1)):
+            return rest
     return bare
 
 
 def context_window(model: str) -> int:
     """模型名 → 上下文上限。全限定名（provider/model）先剥掉 provider 前缀，
-    Bedrock 的 `[geo.]anthropic.` 段同样剥掉。"""
+    Bedrock 的 `[geo.]anthropic.` / `[geo.]amazon.` 段同样剥掉。"""
     bare = _bare_model_name(model)
     for prefix, limit in CONTEXT_WINDOWS:
         if bare.startswith(prefix):

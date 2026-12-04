@@ -715,7 +715,9 @@ class TestCrossProviderFallback(ProviderTestCase):
 class TestBedrock(ProviderTestCase):
     """Bedrock 直连：没有 key，激活信号是区域变量；client 走 AWS 凭证链。不出网。"""
 
-    MODEL = "global.anthropic.claude-fable-5-1"
+    MODEL = "global.amazon.ergo-1.0"
+    #  不在册、用 bedrock/ 前缀点名的 Claude：同一家端点上的另一种协议
+    CLAUDE = "global.anthropic.claude-fable-5-1"
 
     def test_not_registered_without_region(self) -> None:
         with isolated_env({"XIAOYU_API_KEY": "k"}):
@@ -729,13 +731,64 @@ class TestBedrock(ProviderTestCase):
         bedrock = registry.get("bedrock")
         assert bedrock is not None
         self.assertEqual(bedrock.aws_region, "us-west-2")
-        self.assertEqual(bedrock.base_url, "https://bedrock-runtime.us-west-2.amazonaws.com")
+        self.assertEqual(bedrock.base_url, "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1")
         self.assertIn("us-west-2", bedrock.display)
         self.assertEqual(bedrock.models, (self.MODEL,))
         route = registry.resolve(self.MODEL)
         self.assertEqual((route.provider, route.model), ("bedrock", self.MODEL))
-        self.assertTrue(registry.sees_images(self.MODEL))
-        self.assertEqual(route.client.protocol_for(self.MODEL), providers.ANTHROPIC)
+        self.assertFalse(registry.sees_images(self.MODEL), "Ergo-1.0 只收文本")
+        self.assertEqual(route.client.protocol_for(self.MODEL), providers.RESPONSES)
+
+    def test_protocol_follows_the_model_id_not_the_provider(self) -> None:
+        """同一家端点两种协议：Ergo 走 Responses，Claude 走原生 Messages（且能收图），
+        区域前缀与推理 profile ARN 两种写法都要认；其余型号取默认的 chat。"""
+        with isolated_env({"XIAOYU_BEDROCK_REGION": "us-east-1"}):
+            registry = providers.build(config(base_url=""))
+        bedrock = registry.get("bedrock")
+        assert bedrock is not None
+        arn = "arn:aws:bedrock:us-east-1:1:inference-profile/"
+        expected = {
+            self.MODEL: (providers.RESPONSES, False),
+            "us.amazon.ergo-1.0": (providers.RESPONSES, False),
+            arn + "global.amazon.ergo-1.0": (providers.RESPONSES, False),
+            self.CLAUDE: (providers.ANTHROPIC, True),
+            "us.anthropic.claude-opus-5-5": (providers.ANTHROPIC, True),
+            arn + "global.anthropic.claude-opus-5-5": (providers.ANTHROPIC, True),
+            "us.meta.some-model-v1:0": (providers.CHAT, False),
+        }
+        for name, (protocol, vision) in expected.items():
+            route = registry.resolve(f"bedrock/{name}")
+            self.assertEqual(bedrock.protocol_for(name), protocol, name)
+            self.assertEqual(route.client.protocol_for(name), protocol, name)
+            self.assertEqual(bedrock.sees_images(name), vision, name)
+
+    def test_iam_openai_client_signs_lazily_and_never_follows_redirects(self) -> None:
+        """凭证链鉴权时 /openai/v1 这一面要补 SigV4；构造 client 不取凭证
+        （解析路由不该要求机器上有 AWS 凭证），也不跟重定向。有 key 时不挂签名。"""
+        from xiaoyu.awsauth import SigV4Auth
+
+        with isolated_env({"XIAOYU_BEDROCK_REGION": "eu-west-1"}):
+            registry = providers.build(config(base_url=""))
+            with mock.patch("botocore.session.get_session", side_effect=AssertionError("构造时不该取凭证")):
+                http = registry.resolve(self.MODEL).client._inner._client
+        self.assertIsInstance(http.auth, SigV4Auth)
+        self.assertEqual((http.auth.service, http.auth.region), ("bedrock", "eu-west-1"))
+        self.assertFalse(http.follow_redirects)
+        with isolated_env({"AWS_BEARER_TOKEN_BEDROCK": "ABSK-test"}):
+            registry = providers.build(config(base_url=""))
+            keyed = registry.resolve(self.MODEL).client._inner
+        self.assertNotIsInstance(keyed._client.auth, SigV4Auth)
+        self.assertEqual(keyed.api_key, "ABSK-test")
+
+    def test_blank_env_key_never_becomes_an_empty_bearer_header(self) -> None:
+        """.env 里留一行空的 AWS_BEARER_TOKEN_BEDROCK= 时走凭证链：SDK 自己会再读一遍
+        环境变量并把空串当 key（发出 `Bearer ` 被拒，表现为连接错误），必须作废。"""
+        from xiaoyu import messages
+
+        with mock.patch.dict(os.environ, {"AWS_BEARER_TOKEN_BEDROCK": ""}):
+            with mock.patch("importlib.util.find_spec", return_value=object()):
+                client = messages.bedrock_client("us-east-1", 30.0)
+        self.assertIsNone(client.api_key)
 
     def test_shorthand_means_default_region(self) -> None:
         for raw in ("1", "true", "Default"):
@@ -771,7 +824,7 @@ class TestBedrock(ProviderTestCase):
 
         with mock.patch.object(anthropic, "AnthropicBedrock", FakeBedrock):
             with mock.patch("importlib.util.find_spec", return_value=object()):
-                client = registry.resolve(self.MODEL).client.anthropic_client()
+                client = registry.resolve(f"bedrock/{self.CLAUDE}").client.anthropic_client()
         self.assertIsInstance(client, FakeBedrock)
         self.assertEqual(made[0]["aws_region"], "ap-northeast-1")
         self.assertEqual(made[0]["max_retries"], 0)
@@ -800,7 +853,7 @@ class TestBedrock(ProviderTestCase):
 
             with mock.patch.object(anthropic, "AnthropicBedrock", FakeBedrock):
                 with mock.patch("importlib.util.find_spec", return_value=None):
-                    registry.resolve(self.MODEL).client.anthropic_client()
+                    registry.resolve(f"bedrock/{self.CLAUDE}").client.anthropic_client()
             self.assertEqual(made[0]["api_key"], "ABSK-test")
             self.assertEqual(made[0]["aws_region"], "us-east-1")
 
@@ -831,14 +884,19 @@ class TestBedrock(ProviderTestCase):
 
     def test_effort_is_clamped_to_measured_levels(self) -> None:
         order = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-        self.assertEqual(providers.effort_for("bedrock", self.MODEL, "none", order), "low")
-        self.assertEqual(providers.effort_for("bedrock", self.MODEL, "max", order), "max")
+        for model in (self.MODEL, "us.amazon.ergo-1.0", self.CLAUDE):
+            self.assertEqual(providers.effort_for("bedrock", model, "none", order), "low", model)
+            self.assertEqual(providers.effort_for("bedrock", model, "minimal", order), "low", model)
+            self.assertEqual(providers.effort_for("bedrock", model, "max", order), "max", model)
 
     def test_context_window_sees_through_bedrock_prefixes(self) -> None:
         from xiaoyu.config import FALLBACK_CONTEXT_LIMIT, context_window
 
         for name in (
             self.MODEL,
+            "us.amazon.ergo-1.0",
+            "bedrock/global.amazon.ergo-1.0",
+            self.CLAUDE,
             "us.anthropic.claude-opus-5-5",
             "anthropic.claude-sonnet-5-5",
             "bedrock/global.anthropic.claude-fable-5-1",

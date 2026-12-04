@@ -11,33 +11,15 @@ import importlib.util
 import httpx2
 
 from . import netproxy
-from .config import MissingConfig
+from .awsauth import SigV4Auth
 
 
-class _MantleAuth(httpx2.Auth):
-    requires_request_body = True
-
+class _MantleAuth(SigV4Auth):
     def __init__(self, region: str):
-        if importlib.util.find_spec("botocore") is None:
-            raise MissingConfig("Bedrock 搜索的 IAM 鉴权需要可选依赖：pip install 'xiaoyu-agent[bedrock]'。")
-        from botocore.session import get_session
-
-        self.region = region
-        self.credentials = get_session().get_credentials()
-        if self.credentials is None:
-            raise MissingConfig("未找到 AWS 凭证；请配置 AWS 凭证链或 AWS_BEARER_TOKEN_BEDROCK。")
-
-    def auth_flow(self, request):
-        from botocore.auth import SigV4Auth
-        from botocore.awsrequest import AWSRequest
-
-        #  OpenAI SDK 的占位 Bearer 头不能进入签名；临时凭证逐次冻结以支持自动刷新。
-        request.headers.pop("Authorization", None)
-        signed = AWSRequest(method=request.method, url=str(request.url),
-                            data=request.content, headers=dict(request.headers))
-        SigV4Auth(self.credentials.get_frozen_credentials(), "bedrock-mantle", self.region).add_auth(signed)
-        request.headers.update(dict(signed.headers))
-        yield request
+        super().__init__(
+            region, "bedrock-mantle",
+            extra_hint="Bedrock 搜索的 IAM 鉴权需要可选依赖：pip install 'xiaoyu-agent[bedrock]'。",
+        )
 
 
 def client(region: str, api_key: str | None, timeout: float | httpx2.Timeout):

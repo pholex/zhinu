@@ -818,7 +818,7 @@ def bedrock_client(
 
     from . import netproxy
 
-    return anthropic.AnthropicBedrock(
+    client = anthropic.AnthropicBedrock(
         api_key=api_key,
         aws_region=region,
         timeout=timeout,
@@ -826,3 +826,10 @@ def bedrock_client(
         http_client=netproxy.http_client("anthropic"),
         **({"default_headers": dict(headers)} if headers else {}),
     )
+    if api_key is None:
+        #  没给 key 时 SDK 会自己再读一遍 AWS_BEARER_TOKEN_BEDROCK，而且**空串也当 key**：
+        #  .env 里留一行 `AWS_BEARER_TOKEN_BEDROCK=` 就会发出 `Authorization: Bearer `
+        #  （h11 当场拒收，报出来是不知所云的"连接错误"）。用不用 key 调用方已经定了
+        #  （find_api_key 把空值算作没配），这里把 SDK 的二次读取作废，凭证链才真的生效
+        client.api_key = None
+    return client
