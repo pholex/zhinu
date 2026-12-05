@@ -3046,14 +3046,8 @@ class Toolbox:
         updated = text.replace(old_str, new_str, 1)
         if error := _unencodable_error(path, updated, encoding):
             return error
-        self.rewind.record(target, raw)
-        try:
-            written = _write_edit(target, text, updated, encoding, raw)
-        except OSError as exc:
-            return f"ERROR: 写入失败 {path}: {exc}"
-        self._mark_read(target, keep_level=True, raw=written)
-        self.artifacts.written(target, raw, written)
-        self.rewind.written(target, written)
+        if error := self._commit_replacement(target, path, text, updated, encoding, raw):
+            return error
 
         note = "（工作区之外）" if outside else ""
         delta = updated.count("\n") - text.count("\n")
@@ -3063,6 +3057,25 @@ class Toolbox:
             f"改动后该处上下文：\n{self._context_around(updated, offset)}"
         )
 
+    def _commit_replacement(
+        self, target: Path, path: str, text: str, updated: str, encoding: str, raw: bytes
+    ) -> str | None:
+        try:
+            # 匹配期间编辑器可能已保存另一行。核对匹配所依据的原始字节，
+            # 不以 mtime 或解码后的文本代替；这不是跨进程的原子比较并交换。
+            fsguard.require_regular(target)
+            with target.open("rb") as handle:
+                if handle.read(len(raw) + 1) != raw:
+                    return f"ERROR: {path} 在编辑期间已被修改，未写入。请重新 read_file 后再改。"
+            self.rewind.record(target, raw)
+            written = _write_edit(target, text, updated, encoding, raw)
+        except OSError as exc:
+            return f"ERROR: 写入失败 {path}: {exc}"
+        self._mark_read(target, keep_level=True, raw=written)
+        self.artifacts.written(target, raw, written)
+        self.rewind.written(target, written)
+        return None
+
     def _fuzzy_replace(
         self,
         target: Path,
@@ -3071,8 +3084,8 @@ class Toolbox:
         old_str: str,
         new_str: str,
         outside: bool,
-        encoding: str = "utf-8",
-        raw: bytes | None = None,
+        encoding: str,
+        raw: bytes,
     ) -> str:
         """old_str 精确匹配落空后的容错路径。找不到时回显 old_str 帮模型自查。"""
         found = fuzzy_find_lines(text, old_str)
@@ -3125,14 +3138,8 @@ class Toolbox:
         updated = "\n".join(updated_lines)
         if error := _unencodable_error(path, updated, encoding):
             return error
-        self.rewind.record(target, raw if raw is not None else text.encode(encoding))
-        try:
-            written = _write_edit(target, text, updated, encoding, raw)
-        except OSError as exc:
-            return f"ERROR: 写入失败 {path}: {exc}"
-        self._mark_read(target, keep_level=True, raw=written)
-        self.artifacts.written(target, raw if raw is not None else text.encode(encoding), written)
-        self.rewind.written(target, written)
+        if error := self._commit_replacement(target, path, text, updated, encoding, raw):
+            return error
 
         offset = sum(len(line) + 1 for line in updated_lines[: found.line_index])
         note = "（工作区之外）" if outside else ""
