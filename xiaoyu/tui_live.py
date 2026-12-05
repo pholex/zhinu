@@ -841,7 +841,7 @@ class LiveTui(Tui):
 
         agent = self.agent
         assert agent is not None and self._screen is not None
-        action = keys.classify_input(line, literal=literal)
+        action = self._next_action(line, literal)
         if action.kind == "empty":
             return False
         if action.kind == "usage":
