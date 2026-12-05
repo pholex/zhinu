@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Collection
 
-from . import askpass, browser, command_check, fsguard, mcp, media, patches, sandbox, tempdirs
+from . import askpass, browser, command_check, fsguard, mcp, media, patches, push_task, sandbox, tempdirs
 from .background import (
     MONITOR_DEFAULT_TIMEOUT,
     OUTPUT_READ_BYTES,
@@ -3387,6 +3387,7 @@ class Toolbox:
         escalation: str | None = None,
         interactive: bool = False,
         tty: bool = False,
+        is_push: bool = False,
     ) -> str:
         """后台进程的统一入口：进程策略在这里拼好，生命周期交给 TaskManager。"""
         if self.config.hardline and (reason := hardline_violation(command)):
@@ -3394,8 +3395,10 @@ class Toolbox:
                 f"ERROR: 命令被硬性拦截（{reason}）。"
                 "这类不可撤销的破坏性操作在任何模式下都不执行，包括 --yolo。"
             )
+        # PowerShell 默认不传播最后一个原生程序的退出码。
+        script = command + '; exit $LASTEXITCODE' if is_push and os.name == 'nt' else command
         started = self.tasks.start(
-            self._command_argv(command, escalation),
+            self._command_argv(script, escalation),
             command=command,
             kind=kind,
             description=description,
@@ -3403,7 +3406,7 @@ class Toolbox:
             env=_hardened_env(self.config.extra_env),
             timeout=timeout,
             popen_extra=_subprocess_hardening(),
-            interactive=interactive, tty=tty,
+            interactive=interactive, tty=tty, is_push=is_push,
         )
         if isinstance(started, str):
             return started
@@ -3459,6 +3462,22 @@ class Toolbox:
             )
         return None
 
+    def push_preflight(self, command: str) -> tuple[str, str]:
+        """(启动前错误, 需要重新批准的上次任务 id)。任务表仅属于当前会话。"""
+        form = push_task.form(command)
+        if form == 'compound':
+            return push_task.SEPARATE, ''
+        if form == 'direct':
+            for task in reversed(self.tasks.all()):
+                if not task.is_push:
+                    continue
+                if not task.done.is_set():
+                    return f'ERROR: 推送 {task.task_id} 仍在运行；请查看该任务，不要重复启动。', ''
+                if task.status != 'completed' or task.stopped_for:
+                    return '', task.task_id
+                break
+        return '', ''
+
     def _bash(
         self,
         command: str,
@@ -3474,7 +3493,11 @@ class Toolbox:
         escalation = sandbox_permissions
         if tty and not interactive:
             return "ERROR: tty=true 必须与 interactive=true 一起使用。"
-        if run_in_background or interactive:
+        is_push = push_task.form(command) == 'direct'
+        error, _ = self.push_preflight(command)
+        if error:
+            return error
+        if is_push or run_in_background or interactive:
             command = command.rstrip()
             if command.endswith("&"):
                 return (
@@ -3483,7 +3506,7 @@ class Toolbox:
                 )
             #  后台任务默认不受超时约束：显式给了 timeout 才生效
             return self._spawn_background(
-                command, kind="command", description=command,
+                command, kind="command", description=command, is_push=is_push,
                 timeout=float(timeout) if timeout else None,
                 escalation=escalation, interactive=interactive, tty=tty,
             )
@@ -3695,6 +3718,8 @@ class Toolbox:
                 head += f"（已运行 {task.elapsed():.0f}s）"
                 if wait:
                     head += "——等待已到上限，不必再调；任务完成时会自动通知你"
+            if task.is_push and task.done.is_set() and (status != 'completed' or task.stopped_for):
+                head += '\n' + push_task.failure_summary(task.log_path)
             if sliced:
                 body, next_offset, size = self.tasks.output_slice(task, start, span)
                 tail = f"[字节 {start}-{next_offset}，日志共 {size} 字节；next_offset={next_offset}"
