@@ -1,0 +1,63 @@
+{
+  "method": "POST",
+  "path": "/v1beta/openai/chat/completions",
+  "model": "gemini-3.8-flash",
+  "stream": true,
+  "prompt": "What is the weather in Paris and in Tokyo?",
+  "tool": {
+    "name": "get_weather",
+    "description": "Get current weather for a city.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "city"
+      ],
+      "additionalProperties": false
+    },
+    "strict": false
+  },
+  "continuation": [
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_paris",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\":\"Paris\"}"
+          },
+          "extra_content": {
+            "google": {
+              "thought_signature": "fixture-signature"
+            }
+          }
+        },
+        {
+          "id": "call_tokyo",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\":\"Tokyo\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_paris",
+      "content": "{\"temperature\":22,\"condition\":\"sunny\"}"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_tokyo",
+      "content": "{\"temperature\":0,\"condition\":\"unknown\"}"
+    }
+  ]
+}

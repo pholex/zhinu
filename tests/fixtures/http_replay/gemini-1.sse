@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"extra_content":{"google":{"thought_signature":"fixture-signature"}},"function":{"arguments":"{\"city\":\"Paris\"}","name":"get_weather"},"id":"call_paris","type":"function"}]},"index":0}],"created":1790565123,"id":"reply-a","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":16,"prompt_tokens":74,"total_tokens":132}}
+
+data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"function":{"arguments":"{\"city\":\"Tokyo\"}","name":"get_weather"},"id":"call_tokyo","type":"function"}]},"index":0}],"created":1790565123,"id":"reply-a","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":32,"prompt_tokens":74,"total_tokens":148}}
+
+data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop","index":0}],"created":1790565124,"id":"reply-a","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":32,"prompt_tokens":74,"total_tokens":148}}
+
+data: [DONE]
+
