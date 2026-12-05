@@ -221,6 +221,7 @@ class BackgroundTask:
     killed: bool = False
     #  被我们自己叫停的原因（超时 / 日志超限）；空串 = 自然结束
     stopped_for: str = ""
+    is_push: bool = False
     interactive: bool = False
     input_fd: int | None = None
     input_eof: bool = False
@@ -363,6 +364,7 @@ class TaskManager:
         popen_extra: dict[str, Any] | None = None,
         interactive: bool = False,
         tty: bool = False,
+        is_push: bool = False,
     ) -> "BackgroundTask | str":
         """拉起后台进程。成功返回任务；失败返回错误文本（交给模型自愈）。"""
         if tty and (os.name == "nt" or not interactive):
@@ -423,7 +425,7 @@ class TaskManager:
             description=description or command,
             log_path=log_path,
             proc=proc,
-            interactive=interactive, input_fd=master,
+            interactive=interactive, input_fd=master, is_push=is_push,
         )
         with self._lock:
             self._tasks[task_id] = task
@@ -618,6 +620,10 @@ class TaskManager:
                 f'用 task_output(task_ids=["{task.task_id}"]) 查看输出的头尾。',
                 f"task-done-{task.task_id}",
             )
+            return
+        if task.is_push and task.exit_code != 0:
+            self.notify(f'推送任务 {task.task_id} 未成功（exit {task.exit_code}）；远端状态未核实。'
+                        '请用 task_output 查看失败摘要和原日志，不自动重推。', f'task-done-{task.task_id}')
             return
         if task.kind == "monitor":
             text = (

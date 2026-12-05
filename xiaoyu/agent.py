@@ -33,6 +33,7 @@ from . import (
     modes,
     otel,
     providers,
+    push_task,
     sandbox,
     skill_usage,
     skills,
@@ -285,6 +286,7 @@ SYSTEM_HARNESS_RULES = """工作方式：
 - 用户要的事办成、并按约定的方式确认过，就收尾汇报。技能或剧本写明了怎么验证，
   那就是完成标准，不另加检查。顺手发现的其他异常：报告现象和你的判断，由用户决定
   要不要追，不要自己一路查下去。
+- git push 单独执行，跟踪同一个后台任务，不加 tail。失败先看任务日志或只读核对远端，不自动重推；用户叫停就终止任务。确需重推走一次工具审批，理由写清变化，不另问一遍。
 - 同一个检查没通过，等一等再试一两次可以；结果还是不变，就把现状告诉用户，
   不要靠越等越久反复重试。
 - 执行会改动现场的操作（重启、部署、删除、对外发送）之前，用一句话说要对什么做什么；
@@ -6312,12 +6314,21 @@ class Agent:
         #  执行前要再核一次它没被换走（见 Toolbox.target_moved）
         reviewed_target = self.toolbox.resolved_target(args)
         #  用户自己写的 ask 规则同理：他要的就是"别的照常自动跑，唯独这一样先问我"
+        retry_push = ''
+        if name == 'bash' and isinstance(args.get('command'), str):
+            problem, retry_push = self.toolbox.push_preflight(args['command'])
+            if retry_push and self.config.unattended:
+                problem = f'ERROR: 上次推送 {retry_push} 未成功；无人值守不自动重推。请核对远端和原日志。'
+            if problem:
+                self.emit(ToolDenied(name, by='rule', tool_call_id=call.get('id', '')))
+                return self._tool_message(call, problem)
         asked_by_rule = decision == "ask" and deny_rule is not None
         must_confirm = not self.config.unattended and (
             name in {"exit_plan_mode", "task_input"}
             or (name == "bash" and bool(args.get("interactive")))
             or (name == "bash" and bool(str(args.get("sandbox_permissions", "") or "").strip()))
             or guarded is not None
+            or bool(retry_push)
             or asked_by_rule
         )
         #  auto 档：沙箱兜得住的那部分免确认（工作区内改文件、沙箱内跑命令）。
@@ -6351,6 +6362,9 @@ class Agent:
             if guarded is not None:
                 #  为什么这一笔在 auto / --yolo 下也要问，得让人看得见
                 self.emit(Notice(f"  ⚠ 要写的是可执行配置——{guarded}", "warn"))
+            if retry_push:
+                self.emit(Notice(f'上次推送 {retry_push} 未成功；本次批准将重新执行。' +
+                                 push_task.review(self.config.workspace, args['command']), 'warn'))
             verdict = self.approver(name, args)
             malformed = verdict_problem(verdict)
             approved, note, reason, updated = normalize_verdict(verdict)
