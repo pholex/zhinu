@@ -31,7 +31,7 @@ class ShellHandoffTest(AgentTestCase):
         self.assertNotIn("ERROR_STYLE:Switched", text)
         self.assertIn("命令执行成功（退出码 0）", text)
         self.assertIn("等待你输入", text)
-        self.assertIn("用法：!命令", text)  # 第二个裸 ! 已失效
+        self.assertIn("用法：! 命令，如 ! git status", text)  # 第二个裸 ! 已失效
 
     @skipUnless(HAS_TUI, "未安装 tui 可选依赖")
     def test_live_status_and_explicit_turn(self):

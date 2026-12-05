@@ -189,7 +189,7 @@ class InputAction:
 
 #  裸前缀的用法提示：只在这里出现，两个前端（TUI/明文 REPL）打的是同一句
 _USAGE_HINTS = {
-    "shell": "用法：!命令，如 !git status",
+    "shell": "用法：! 命令，如 ! git status",
     "memo": "用法：# 备忘内容，如 # 测试统一跑 python -m pytest",
 }
 
