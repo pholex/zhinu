@@ -2,7 +2,7 @@
 
 内核必须能在没装 TUI 可选依赖（`pip install xiaoyu-agent` 不带 extra）的机器上工作，
 所以「核心模块不碰 rich / prompt_toolkit」是架构承诺，不是风格偏好。
-静态工具管不了"顶层 import 还是函数内 import、注释里提到还是真的依赖"，由本审计把关。
+`tests/test_layering.py` 从下方两处 **Scope** 读取文件清单，用语法树检查直接导入（含函数内导入，不含注释和字符串）。本审计还检查 TUI 加载时机与缺依赖回退。
 
 ## Case 1: 核心模块不得依赖 TUI 库
 
