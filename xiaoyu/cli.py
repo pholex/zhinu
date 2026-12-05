@@ -3315,6 +3315,14 @@ class ShellResult:
     stdout: str
     stderr: str
 
+    @property
+    def status_line(self) -> str:
+        state = "✓ 命令执行成功" if self.returncode == 0 else "✗ 命令执行失败"
+        return f"{state}（退出码 {self.returncode}）｜结果已记录，等待你输入。"
+
+
+SHELL_CONTINUE_HINT = "单独输入 ! 并回车，让小羽根据结果继续。"
+
 
 def user_shell(agent: Agent, command: str) -> ShellResult:
     """! 前缀的核心：跑用户自己敲的命令，结果灌进对话上下文。
@@ -3375,19 +3383,22 @@ def user_memo(agent: Agent, note: str) -> str:
     return target.name
 
 
-def _repl_shell(agent: Agent, command: str) -> None:
+def _repl_shell(agent: Agent, command: str) -> bool:
     """明文 REPL 的 ! 前缀外壳：调核心 + 明文打印（文案与 TUI 对齐）。"""
     print(ui.accent(f"$ {command}"))
     try:
         result = user_shell(agent, command)
     except KeyboardInterrupt:
         print(ui.warning("[命令被 Ctrl-C 中断，输出未能捕获]"))
-        return
+        return False
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:
-        print(ui.error(result.stderr.rstrip("\n")))
-    print(ui.secondary(f"  （退出码 {result.returncode}，输出已进入上下文）"))
+        print(result.stderr, end="" if result.stderr.endswith("\n") else "\n")
+    style = ui.success if result.returncode == 0 else ui.error
+    print(style(result.status_line))
+    print(SHELL_CONTINUE_HINT)
+    return True
 
 
 def _repl_memo(agent: Agent, note: str) -> None:
@@ -3460,6 +3471,7 @@ def _repl_loop(agent: Agent) -> int:
             print(ui.secondary(f"  ⟲ {lines[0]}（发下一条消息时送达模型）"))
 
     agent.on_notification = on_notification
+    after_shell = False
 
     while True:
         idle[0] = True
@@ -3471,9 +3483,10 @@ def _repl_loop(agent: Agent) -> int:
         idle[0] = False
 
         #  提交路由单点在 keys.classify_input：TUI 与明文 REPL 同一张表
-        action = keys.classify_input(line)
+        action = keys.classify_input(line, after_shell=after_shell)
         if action.kind == "empty":
             continue
+        after_shell = False
         if action.kind == "usage":
             print(ui.secondary(f"  {action.hint}"))
             continue
@@ -3498,7 +3511,7 @@ def _repl_loop(agent: Agent) -> int:
                 continue
             action = keys.InputAction("send", expanded)
         if action.kind == "shell":
-            _repl_shell(agent, action.args)
+            after_shell = _repl_shell(agent, action.args)
             continue
         if action.kind == "memo":
             _repl_memo(agent, action.args)

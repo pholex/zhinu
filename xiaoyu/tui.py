@@ -2463,6 +2463,7 @@ class Tui:
         #  本次提交行首来自粘贴 chip：展开后的 ! / # / 前缀不是用户敲的，路由
         #  按字面发给模型（由 _submit 置位、主循环取走即清）
         self._literal_submit = False
+        self._after_shell = False
         #  行首 chip 被 Ctrl-O 就地展开后留下的首行：提交时行首还是它，就仍按
         #  字面发（见 _unfold_paste_at）
         self._unfolded_head: str | None = None
@@ -3496,12 +3497,18 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
 
     # ---------- 输入行前缀动作 ----------
 
+    def _next_action(self, line: str, literal: bool) -> keys.InputAction:
+        action = keys.classify_input(line, literal=literal, after_shell=self._after_shell)
+        if action.kind != "empty":
+            self._after_shell = False
+        return action
+
     def _run_shell(self, command: str) -> None:
         """! 前缀外壳：调核心（cli.user_shell）+ rich 打印。
 
         不过权限、不进沙箱的理由见核心 docstring；空命令由 classify_input 拦住。
         """
-        from .cli import user_shell
+        from .cli import SHELL_CONTINUE_HINT, user_shell
 
         agent = self.agent
         assert agent is not None
@@ -3514,10 +3521,11 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
         if result.stdout:
             print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
         if result.stderr:
-            self.console.print(Text(result.stderr.rstrip("\n"), style="status.error"))
-        self.console.print(
-            Text(f"  （退出码 {result.returncode}，输出已进入上下文）", style="text.secondary")
-        )
+            self.console.print(Text(result.stderr.removesuffix("\n")))
+        style = "status.success" if result.returncode == 0 else "status.error"
+        self.console.print(Text(result.status_line, style=style))
+        self.console.print(Text(SHELL_CONTINUE_HINT, style="text.accent"))
+        self._after_shell = True
 
     def _note_memory(self, note: str) -> None:
         """# 前缀外壳：调核心（cli.user_memo）+ rich 打印。
@@ -3630,7 +3638,7 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
 
             #  提交路由单点在 keys.classify_input：TUI 与明文 REPL 同一张表
             literal, self._literal_submit = self._literal_submit, False
-            action = keys.classify_input(line, literal=literal)
+            action = self._next_action(line, literal)
             if action.kind == "empty":
                 continue
             self._echo(line, literal)

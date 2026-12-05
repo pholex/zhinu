@@ -120,7 +120,7 @@ BINDINGS: tuple[Binding, ...] = (
     #  ---------- 输入行前缀 ----------
     Binding("prefix.slash", "/", "斜杠命令，带一行说明的补全", PREFIX),
     Binding(
-        "prefix.shell", "!", "直接跑 shell，输出打屏并进入上下文",
+        "prefix.shell", "!", "直接跑 shell；结果记入会话，不自动提问。随后单独输入 ! 让小羽接着处理",
         PREFIX, hint="直跑 shell", tip=True,
     ),
     Binding("prefix.file", "@", "模糊补全工作区文件路径", PREFIX, hint="补文件名", tip=True),
@@ -200,7 +200,10 @@ _USAGE_HINTS = {
 _SLASH_COMMAND_SHAPE = re.compile(r"^/[A-Za-z][A-Za-z0-9_:-]*$")
 
 
-def classify_input(line: str, *, literal: bool = False) -> InputAction:
+SHELL_CONTINUE = "请根据刚才手动执行的命令结果继续处理当前任务。"
+
+
+def classify_input(line: str, *, literal: bool = False, after_shell: bool = False) -> InputAction:
     """所有前端的提交路由单点：一行输入 → 本地动作或发给模型。
 
     `literal=True`：行首不是用户敲的（粘贴 chip 展开回来的正文顶在第 0 位），
@@ -223,6 +226,8 @@ def classify_input(line: str, *, literal: bool = False) -> InputAction:
     if line.startswith("!"):
         command = line[1:].strip()
         if not command:
+            if after_shell:
+                return InputAction("send", SHELL_CONTINUE)
             return InputAction("usage", hint=_USAGE_HINTS["shell"])
         return InputAction("shell", command)
     if line.startswith("#"):

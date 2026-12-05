@@ -95,6 +95,15 @@ class TestSuggestionSelection(AgentTestCase):
         result = self.run_frontend("tui", ["/help", "2"], ["first", "second"])
         self.assertEqual(result["request_users"], ["2"])
 
+    def test_tui_shell_handoff_records_then_sends_once(self):
+        from xiaoyu.keys import SHELL_CONTINUE
+
+        result = self.run_frontend("tui", ["!echo handoff", "!", "!"], [])
+        self.assertEqual(result["request_users"], [SHELL_CONTINUE])
+        record, followup = result["logged_users"]
+        self.assertIn("退出码 0\nhandoff", record)
+        self.assertEqual(followup, SHELL_CONTINUE)
+
     def test_tui_literal_submit_does_not_select(self):
         result = self.run_frontend("tui", ["2"], ["first", "second"], literal=True)
         self.assertEqual(result["request_users"], ["2"])
