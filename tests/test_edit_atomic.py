@@ -57,6 +57,32 @@ class AtomicEditTest(ToolboxTestCase):
                 # 错误不会把读标记推进到新内容；恢复磁盘后同一调用能成功。
                 self.assertFalse(self.box.run(name, {"path": target.name, **args}).startswith("ERROR:"))
 
+    def test_str_replace_refuses_editor_save_after_read(self):
+        read = tools._read_for_edit
+        original = b"  first=A\nsecond=old\n"
+        saved = original.replace(b"old", b"IDE")  # 长度不变，也不能覆盖
+
+        def save_after_read(path):
+            snapshot = read(path)
+            temp = path.with_suffix(".saving")
+            temp.write_bytes(saved)
+            temp.replace(path)
+            return snapshot
+
+        for old in ("  first=A", "    first=A"):
+            with self.subTest(old=old):
+                self.sample.write_bytes(original)
+                args = {"path": self.sample.name, "old_str": old, "new_str": old.replace("=A", "=B")}
+                self.box.run("read_file", {"path": self.sample.name})
+                with mock.patch.object(tools, "_read_for_edit", side_effect=save_after_read):
+                    result = self.box.run("str_replace", args)
+                self.assertEqual(self.sample.read_bytes(), saved, result)
+                self.assertTrue(result.startswith("ERROR:"), result)
+                self.assertIn("read_file", result)
+                self.box.run("read_file", {"path": self.sample.name})
+                result = self.box.run("str_replace", args)
+                self.assertEqual(self.sample.read_bytes(), saved.replace(b"=A", b"=B"), result)
+
     def test_replace_failure_keeps_original(self):
         self.box.run("read_file", {"path": "calc.py"})
         original = self.sample.read_bytes()
