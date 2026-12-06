@@ -141,6 +141,8 @@ sink，不经协议层，所以不需要任何自定义扩展方法；可选能�
                       ——这是服务端的权威值，没回 usage 的模型退回本地估算。
                       cost 不发：没有价目表就不编数）
     request.started/text.end/steer.accepted → 无对应，丢弃
+    空闲时到达的后台事件 → agent_message_chunk（一行提示，不开新一轮；一轮在跑时
+                      不发，那时它随下一条工具结果送达模型。见 _idle_notice）
 
 工具调用没有跨事件的 id（小羽同步串行执行，事件按序配对即可）：pending 入队
 发 id，purpose/running/completed/denied 按"最老的同名未终态调用"回配。
@@ -1587,6 +1589,7 @@ class AcpServer:
             return None
         session = _Session(session_id, agent, sink, workspace)
         self._sessions[session_id] = session
+        agent.on_notification = lambda item: self._idle_notice(session, item)
         #  基准先于 replay 登记：回放期间模式没变，不该冒出 current_mode_update
         sink.track_mode(agent)
         if not create:
@@ -1670,6 +1673,33 @@ class AcpServer:
         for note in skipped:
             print(f"acp：client 下发的 MCP server 跳过 —— {note}", file=sys.stderr)
         return specs
+
+    def _idle_notice(self, session: _Session, item: dict[str, Any]) -> None:
+        """会话空闲时到达的后台事件（后台任务结束、研究完成）：告诉 client 一声。
+
+        通知是给模型看的，要等下一步才送得到；空闲时没有下一步，client 这边
+        就什么都看不到——用户不知道后台的活已经完了，只能时不时发一句去问。
+        这里只发一行提示，不替用户开新一轮。一轮在跑时不发：那时通知会随
+        下一条工具结果送达模型，模型自己会说。在投递通知的那个线程里执行。
+        """
+        if not item.get("wake") or session.turn_active():
+            return
+        lines = str(item.get("text", "")).strip().splitlines()
+        if not lines:
+            return
+        self._notify(
+            "session/update",
+            {
+                "sessionId": session.session_id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": f"\n\n⟲ {lines[0]}（发下一条消息时送达模型）\n",
+                    },
+                },
+            },
+        )
 
     def _advertise_commands(self, session_id: str, agent: Agent) -> None:
         """session 建好后广告斜杠命令（notification，跟在回包之后）。
