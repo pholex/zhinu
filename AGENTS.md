@@ -85,13 +85,13 @@ id 精确到文件，在哪个目录跑都找得到；记录可能含用户隐�
 | 按键表 | `xiaoyu/keys.py` 的 `BINDINGS` | `tui.py` 按表注册按键、首屏速览 `hint_line`、轮播 `tips`、菜单提示；`cli.py` 的 `/keys` 打 `help_text` | `tests/test_keys.py`（注册只能来自表、`/keys` 覆盖每个 `show` 项、速览行覆盖前缀） |
 | hooks 事件表 | `xiaoyu/hooks.py` 的 `EVENTS`（带工具名的子集 `TOOL_EVENTS`） | `hooks.toml` 的准入校验；`docs/configuration.md`「生命周期钩子」事件表 | `tests/test_hooks.py::test_events_table_covers_every_event_the_kernel_fires`（扫源码里每个 `fire("X")` 字面量）；文档表无对账 |
 | 斜杠命令 | `xiaoyu/cli.py` 的 `SLASH_COMMANDS` | `/help`、TUI 补全、ACP `available_commands_update`（`acp.py` 只列名字、描述从这里取，缺键直接 KeyError） | `tests/test_goal.py`（登记即出现在 /help 与补全）、`tests/test_e2e_acp.py`（广告载荷） |
-| 环境变量与开关 | `docs/configuration.md`「变量总表」；读取点散在 `xiaoyu/config.py` 等处 | 用户、`xiaoyu doctor` 的提示 | **无**——加变量时自己对一遍表，并在测试隔离（`tests/test_e2e_scripted.py` 的 `env_for`、`tests/wheel_smoke.py` 的 `clean_env`）里把新开关关掉 |
+| 环境变量与开关 | `docs/configuration.md`「变量总表」；读取点散在 `xiaoyu/config.py` 等处 | 用户、`xiaoyu doctor` 的提示 | `tests/test_env_table.py`（**双向**：代码读了表里没有、表里有代码没人读都失败；不给用户设的登记在它的 `NOT_USER_FACING`）。测试隔离不在它管的范围：新开关仍要自己在 `tests/test_e2e_scripted.py` 的 `env_for`、`tests/wheel_smoke.py` 的 `clean_env` 里关掉 |
 | 发版说明 | `docs/releases/<版本>.md`，由 `scripts/release_notes.py` 生成 | `release.yml` 的 `gh release create`（文件不存在退回自动生成） | `tests/test_release_notes.py`（分组与退化路径）；`scripts/release.py --dry-run` 查文件在不在 |
 
 常见改动的食谱：
 
 - **加一个 env 开关**：在 `config.py` 照现有 `XIAOYU_ENABLE_*` 的读法加读取 →
-  `docs/configuration.md` 变量总表加一行 → 若它是一层护栏，登记到 `guardrails.LAYERS`
+  `docs/configuration.md` 变量总表加一行（漏了 `tests.test_env_table` 会失败）→ 若它是一层护栏，登记到 `guardrails.LAYERS`
   → 测试隔离里关掉它（上表「环境变量」一行）。
 - **加一个公开名**：`xiaoyu/__init__.py` 的 `_EXPORTS` 加一项（懒导出，别在顶层急切
   import）→ `docs/embedding.md`「公开面清单」加同名一行 → 跑 `tests.test_public_api`。

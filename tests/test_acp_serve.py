@@ -115,3 +115,32 @@ class LateCancelTest(unittest.TestCase):
 
     def test_untouched_turn_still_ends_normally(self):
         self.assertEqual(self.run_turn(False)["result"], {"stopReason": "end_turn"})
+
+
+class IdleNoticeTest(unittest.TestCase):
+    """后台事件在会话空闲时到达：client 要看得到，但不开新一轮。"""
+
+    def notice(self, *, active: bool, wake: bool = True, text: str = "后台任务 t1 已结束\n详情…") -> str:
+        from types import SimpleNamespace
+
+        out = io.StringIO()
+        server = AcpServer(agent_factory=None, stdin=io.StringIO(), stdout=out)
+        session = SimpleNamespace(session_id="s1", turn_active=lambda: active)
+        server._idle_notice(session, {"key": "k", "text": text, "wake": wake})
+        return out.getvalue()
+
+    def test_idle_session_gets_one_line(self):
+        sent = json.loads(self.notice(active=False))
+        self.assertEqual(sent["method"], "session/update")
+        self.assertEqual(sent["params"]["sessionId"], "s1")
+        update = sent["params"]["update"]
+        self.assertEqual(update["sessionUpdate"], "agent_message_chunk")
+        self.assertIn("后台任务 t1 已结束", update["content"]["text"])
+        self.assertNotIn("详情", update["content"]["text"])
+
+    def test_nothing_is_sent_while_a_turn_runs(self):
+        self.assertEqual(self.notice(active=True), "")
+
+    def test_piggyback_only_notices_stay_silent(self):
+        self.assertEqual(self.notice(active=False, wake=False), "")
+        self.assertEqual(self.notice(active=False, text="  "), "")

@@ -1,0 +1,12 @@
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {"content": "巴黎"}, "finish_reason": null}]}
+
+data: null
+
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {"content": "晴。"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}}
+
+data: [DONE]
+

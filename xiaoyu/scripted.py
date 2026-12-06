@@ -232,6 +232,13 @@ class ScriptedClient:
                 call_no += 1
                 auto = f"scripted_call_{self._served}_{call_no}"
                 yield _delta_chunk(tool_calls=[_fragment(payload, auto)])
+        #  健康的端点一定以收尾原因结束一次流；不发的话内核会把每一轮都当成
+        #  "没等到收尾信号"（纯文本提示可能不完整）。要模拟断流请用 error
+        finish = SimpleNamespace(
+            delta=SimpleNamespace(content=None, tool_calls=None),
+            finish_reason="tool_calls" if call_no else "stop",
+        )
+        yield SimpleNamespace(usage=None, choices=[finish])
 
     def _response(self, turn: list[Action]) -> SimpleNamespace:
         """非流式（摘要路径）：text 拼正文，error 照抛，工具指令在此无意义。"""

@@ -694,6 +694,7 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
     完成态补迟到的身份和缺失参数；reasoning 只在 done 保存，内置工具事件忽略。
     """
     calls = _ResponseCalls()
+    finished = False
     for event in events:
         kind = getattr(event, "type", "")
         if kind == "response.output_text.delta":
@@ -718,6 +719,7 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
         elif kind == "response.function_call_arguments.done":
             yield calls.feed(event, final=True)
         elif kind in ("response.completed", "response.incomplete"):
+            finished = True
             if kind == "response.completed":
                 #  部分端点省略 item.done，只在终帧给完整 output。索引仍是整个
                 #  output（含 reasoning/message）里的位置，不能只数 function_call。
@@ -751,6 +753,11 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
             #  各位），只是全没命中时兜底成 transient。上游原文照带：这条路径上
             #  "到底哪儿炸了"只有这一句话可看
             raise StreamFailed(f"Responses 流失败：{_failure(event)}")
+    if not finished:
+        #  连接干净地断了不等于回答完了：这条协议一定以 completed / incomplete 收尾，
+        #  没等到就是中途断流。当成正常结束的话，半截正文会作为完整回答进历史
+        #  （Messages 一路同样处理，见 messages.stream_chunks）
+        raise StreamFailed("Responses 流在收尾事件之前结束")
 
 
 def _failure(event: Any) -> str:

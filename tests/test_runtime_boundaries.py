@@ -56,6 +56,9 @@ class CompletedCallsTest(unittest.TestCase):
         return self.frame("response.output_item.added", index,
                           item=N(type="function_call", id=item_id, call_id=call_id, name="read_file"))
 
+    #  流的正常收尾：没有它，翻译层会按断流抛出（output 留空 = 不补任何调用）
+    END = N(type="response.completed", response=N(output=[], usage=None))
+
     def done(self, index=0, call_id="final", arguments='{"path":"a"}'):
         return self.frame("response.output_item.done", index,
                           item=N(type="function_call", id=f"end{index}", call_id=call_id,
@@ -72,7 +75,8 @@ class CompletedCallsTest(unittest.TestCase):
 
     def test_interleaved_calls_and_reversed_done_keep_slots(self):
         _, calls, _ = self.collect([self.added(0, item_id="a"), self.added(1, item_id="b"),
-                                   self.done(1, "second", '{"path":"b"}'), self.done(0, "first")])
+                                   self.done(1, "second", '{"path":"b"}'), self.done(0, "first"),
+                                   self.END])
         self.assertEqual([calls[i]["id"] for i in sorted(calls)], ["first", "second"])
         self.assertEqual(json.loads(calls[1]["function"]["arguments"]), {"path": "b"})
 
@@ -84,7 +88,8 @@ class CompletedCallsTest(unittest.TestCase):
 
     def test_arguments_done_without_index_uses_item_identity(self):
         _, calls, _ = self.collect([self.added(call_id="final"),
-            N(type="response.function_call_arguments.done", item_id="start", arguments='{"path":"a"}')])
+            N(type="response.function_call_arguments.done", item_id="start", arguments='{"path":"a"}'),
+            self.END])
         self.assertEqual(calls[0]["function"]["arguments"], '{"path":"a"}')
 
     def test_conflicting_completion_cannot_silently_change_action(self):

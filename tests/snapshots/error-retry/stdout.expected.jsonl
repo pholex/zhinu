@@ -4,5 +4,5 @@
 {"kind": "request.started", "model": "snapshot-model", "provider": "_scripted"}
 {"kind": "text.delta", "text": "恢复了。"}
 {"kind": "text.end"}
-{"kind": "request.ended", "duration_ms": 0, "ttft_ms": 0, "usage": {"prompt_tokens": 120, "completion_tokens": 5, "cached_tokens": 0}, "model": "", "response_id": "", "finish_reason": "", "error": ""}
+{"kind": "request.ended", "duration_ms": 0, "ttft_ms": 0, "usage": {"prompt_tokens": 120, "completion_tokens": 5, "cached_tokens": 0}, "model": "", "response_id": "", "finish_reason": "stop", "error": ""}
 {"kind": "result", "result": "恢复了。", "usage": {"turns": 1, "prompt_tokens": 120, "completion_tokens": 5, "by_model": {"_scripted/snapshot-model": {"calls": 1, "prompt_tokens": 120, "completion_tokens": 5}}}, "model": "snapshot-model", "session_log": "<session_log>"}

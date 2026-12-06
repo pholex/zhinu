@@ -179,7 +179,7 @@ class TestAgentEmitsSinkEvents(AgentTestCase):
         self.config.max_iterations = 1
         self.config.turn_extension = 0
         forever = [chunk(tool_calls=[call_fragment(0, "c1", "read_file", '{"path": "calc.py"}')])]
-        wrapup = [chunk(content="收尾")]
+        wrapup = [chunk(content="收尾"), usage_chunk(10, 2)]
         recorder = RecordingSink()
         agent = self.build([forever, wrapup], sink=recorder)
 
