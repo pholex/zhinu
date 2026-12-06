@@ -157,6 +157,11 @@ _CONTEXT_MARKERS = (
     "maximum number of tokens allowed",  # "input token count … exceeds the maximum …"
     "range of input length should be",
     "token length exceed",  # "total message token length exceed model limit"
+    #  两家直连端点的原文，上面哪条都配不上、漏了就是 400 落进 fatal 整轮失败：
+    #  "This model's maximum prompt length is N but the request contains M tokens"
+    "maximum prompt length",
+    #  "Invalid request: Your request exceeded model token limit: N"
+    "exceeded model token limit",
     #  Bedrock 上的 Claude 按字节数报超限，整句里没有 token / context 字样
     "too many total text bytes",
     #  Bedrock Mantle（经网关转出来的样本）。两条互不包含，各收一条；
@@ -209,7 +214,8 @@ _BRACKETED_CODE = re.compile(r"^\s*\[(\d{3,6})\]\[")
 #  "Too many tokens, please wait before trying again"，会撞上 _CONTEXT_MARKERS
 #  的 "too many tokens"——误判成超限会触发一次无意义的压缩。这类必须先于
 #  超限判定按限流处理。
-_THROTTLE_NOT_OVERFLOW = ("too many tokens, please wait",)
+#  按天计的配额写作 "Too many tokens per day, please wait before trying again."
+_THROTTLE_NOT_OVERFLOW = ("too many tokens, please wait", "too many tokens per day, please wait")
 
 #  额度/配额耗尽：多以 429 或 RateLimitError 的皮出现，但和限流本质不同——
 #  限流等一等就过去，额度用尽等多久都没用，重试只是白挨。得先于限流判定拦下。
@@ -552,8 +558,16 @@ def classify(exc: Exception) -> Verdict:
         or status == 413
         or _error_code(exc) in _CONTEXT_CODES
         or _structured_overflow(exc)
-        or any(marker in text for marker in _CONTEXT_MARKERS)
-        or any(pattern.search(text) for pattern in _CONTEXT_PATTERNS)
+        #  措辞只在不是 429 时才算数：服务端已经用状态码说了"这是限流"，文案里
+        #  恰好带 tokens 字样（各种"too many tokens …"的配额说法）不该改判成超限——
+        #  那会压掉一段历史，而等一等本来就能过
+        or (
+            status != 429
+            and (
+                any(marker in text for marker in _CONTEXT_MARKERS)
+                or any(pattern.search(text) for pattern in _CONTEXT_PATTERNS)
+            )
+        )
     ):
         #  上下文超限：压缩后值得立刻重试
         return Verdict("context_overflow", True, True, "上下文超限，压缩后重试")

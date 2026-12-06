@@ -5766,15 +5766,19 @@ class Agent:
             if not chunk.choices:
                 continue
 
-            #  收尾原因认两种：内容过滤决定这次"空补全"是拒答还是断流；length 说明
-            #  输出撞了长度上限，最后一个工具调用多半被拦腰截断
+            #  收尾原因：内容过滤决定这次"空补全"是拒答还是断流；length 说明输出撞了
+            #  长度上限，最后一个工具调用多半被拦腰截断。兼容端点还有几种标准之外的
+            #  写法，各归各位——当成正常收尾的话，残缺回复入历史、残缺调用被执行
             finish = getattr(chunk.choices[0], "finish_reason", None)
+            if finish in ("network_error", "error"):
+                #  上游中途出了错却用收尾原因来报：这不是一次完整的回答
+                raise errors.StreamFailed(f"上游以 finish_reason={finish} 结束了这次流")
             if finish:
                 self._stream_finished = True
                 self._finish_reason = str(finish)
-            if finish == "content_filter":
+            if finish in ("content_filter", "sensitive"):
                 self._content_filtered = True
-            elif finish == "length":
+            elif finish in ("length", "model_context_window_exceeded"):
                 self._length_truncated = True
             delta = chunk.choices[0].delta
             if delta is None:

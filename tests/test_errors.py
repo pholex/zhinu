@@ -1051,6 +1051,39 @@ def finish_chunk(reason: str = "tool_calls"):
     return types.SimpleNamespace(choices=[choice], usage=None)
 
 
+class NonStandardFinishTest(AgentTestCase):
+    """兼容端点的几种标准之外的收尾原因：不能当成一次正常说完。"""
+
+    def test_upstream_failure_reported_as_a_finish_reason_is_retried(self):
+        for reason in ("network_error", "error"):
+            agent = self.build([
+                [chunk(content="半截"), finish_chunk(reason)],
+                [chunk(content="完整回答"), finish_chunk("stop"), usage_chunk(100, 5)],
+            ])
+            with mock.patch("xiaoyu.agent.Agent._sleep"), contextlib.redirect_stdout(io.StringIO()):
+                agent.send("hi")
+            self.assertEqual(agent.last_assistant_text(), "完整回答", reason)
+            self.assertEqual(len(self.client.completions.calls), 2, reason)
+
+    def test_sensitive_is_a_content_filter(self):
+        agent = self.build([[finish_chunk("sensitive"), usage_chunk(100, 0)]])
+        with mock.patch("xiaoyu.agent.Agent._sleep"), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ContentFiltered):
+                agent.send("hi")
+        self.assertEqual(len(self.client.completions.calls), 1)
+
+    def test_window_exhausted_mid_output_counts_as_length_truncation(self):
+        #  与 length 同治：不当成说完了，而是接着续写
+        agent = self.build([
+            [chunk(content="写到一半"), finish_chunk("model_context_window_exceeded"), usage_chunk(100, 5)],
+            [chunk(content="，续上了"), finish_chunk("stop"), usage_chunk(120, 5)],
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("hi")
+        self.assertEqual(len(self.client.completions.calls), 2)
+        self.assertIn("续上了", agent.last_assistant_text())
+
+
 HALF_WRITE = '{"path": "a.py", "content": "de'
 
 
@@ -1142,6 +1175,8 @@ class ContextOverflowWordingTest(unittest.TestCase):
         "Range of input length should be [1, 98304]",
         "total message token length exceed model limit",
         "prompt is too long: 215000 tokens > 200000 maximum",
+        "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+        "Invalid request: Your request exceeded model token limit: 262144",
     )
 
     def test_every_wording_compacts_whatever_carries_it(self):
@@ -1160,6 +1195,19 @@ class ContextOverflowWordingTest(unittest.TestCase):
     def test_throttle_wording_about_tokens_is_still_not_overflow(self):
         verdict = classify(RuntimeError("Too many tokens, please wait before trying again."))
         self.assertEqual(verdict.kind, "rate_limit")
+
+    def test_daily_token_quota_wording_is_a_throttle(self):
+        verdict = classify(RuntimeError("Too many tokens per day, please wait before trying again."))
+        self.assertEqual(verdict.kind, "rate_limit")
+        self.assertFalse(verdict.should_compact)
+
+    def test_a_429_is_never_reread_as_overflow_by_its_wording(self):
+        for wording in ("Too many tokens, please try again later",
+                        "too many tokens in this window; context window quota applies"):
+            verdict = classify(_DuckStatusError(wording, 429))
+            self.assertEqual(verdict.kind, "rate_limit", wording)
+        #  结构化的超限码不看状态码，照旧认
+        self.assertEqual(classify(_DuckStatusError("prompt is too long", 400)).kind, "context_overflow")
 
 
 class VendorCodeTest(unittest.TestCase):
