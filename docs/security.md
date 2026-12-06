@@ -31,7 +31,10 @@ MCP 状态是最近已知状态，`ready` 表示已完成连接，`cached` 仅�
   `allow_always` / `reject_always`）。「以后都拒绝」没有「总是允许」那几道关——危险命令、
   `python *` 这类任意代码执行入口恰恰是最该一劳永逸拒掉的，deny 越宽只是多拦。
 - **`deny` 与危险命令硬拦截（`rm -rf /`、fork bomb 一类）是 bypass-immune 的**：`--yolo` 也拦得住。审批是"用户想不想"，这一层是"绝不"。
-  `deny bash(curl *)` 按命令本身认，不按写法认：`/usr/bin/curl`、`env curl`、`"curl"`、`FOO=1 curl`、`bash -c 'curl …'`、`$(curl …)` 都拦。它仍是按字面匹配的规则而不是沙箱——脚本文件里写的、解释器里拼出来的命令它看不见，要挡住出网得靠沙箱的网络策略。
+  `deny bash(curl *)` 按命令本身认，不按写法认：`/usr/bin/curl`、`env curl`、`"curl"`、`FOO=1 curl`、`bash -c 'curl …'`、`$(curl …)` 都拦，不带参数的 `curl`、参数由 `xargs` 接上的 `… | xargs curl` 也算。
+  **命令名在运行时才拼得出来的，核对不了就拦**：`c=curl; $c …`、`$(printf curl) …`、`{curl,…}`、`/usr/bin/cur? …`、`xargs -I% sh -c %` 这类写法字面上一条规则也对不上，而跑的可能正是被禁的命令——只要配了带模式的 bash deny 规则，它们一律按命中处理，拒因里会告诉模型把命令名写成字面量。规则点名的参数位同理（规则是 `git push*` 时 `git $verb origin` 也拦），没点到的位置不管（`git commit -m "$msg"` 照常）。代价是 `$PYTHON -m pytest` 这种把命令名放在变量里的正常写法也会被拦一次。
+  它仍是按字面匹配的规则而不是沙箱——脚本文件里写的、解释器里拼出来的命令、规则没点到的参数位上展开出来的东西它看不见，要挡住出网得靠沙箱的网络策略。
+  路径类规则（`deny read_file(~/.ssh/*)`）的 deny / ask 不分大小写：macOS、Windows 和不分大小写的挂载盘上 `~/.SSH/id_rsa` 就是同一个文件；allow 仍区分大小写（宁窄勿宽）。没有路径参数的工具，模式对任一字符串参数配得上就算命中：`deny web_fetch(*example.com*)` 配的是地址，写给 MCP 工具的配的是它的各个字段。
   还有一档 `ask`（如 `ask bash(git push*)`）：介于放行和拦死之间——别的照常自动跑，唯独点了名的这几样先问你。它在 auto 档、`--yolo`、答过「本会话允许」、有更宽的 allow 规则时照样问；匹配口径与 deny 相同。`--unattended` 会把它和别的必问一起放开（无人值守里没人按键），要硬拦请用 deny。
   规则文件（`<用户配置目录>/permissions.txt`，受信工作区另读 `.xiaoyu/permissions.txt`）一行一条，行尾可带 `# 注释`，路径模式里的 `~` 会展开。**写坏的行不会悄悄消失**：解析不了的行、读不了的文件、多半叫错名字的工具（`Bash`、`shell`）启动时逐条报到 stderr——一条没生效的 deny 等于护栏没了，得让你看见。
 - **写可执行配置必问**：`.mcp.json`、`.env`、`.xiaoyu/`、`.git/` 之下的文件由 `write_file` / `str_replace` / `apply_patch` 改动时，auto 档、`--yolo`、allow 规则都免不掉这一问（任意子目录里的同名文件、指过去的符号链接一样算）。这一笔写下去，下次启动拉起什么进程、哪些命令免确认就由模型说了算，等于模型给自己的下一次运行放权。

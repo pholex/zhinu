@@ -288,6 +288,42 @@ class OAuthTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertIsNone(self.store.load())
 
+    def test_unanswered_refresh_keeps_credentials_and_uses_the_valid_token(self):
+        import time
+        for status in (500, 503, 429):
+            self.oauth._refresh_after = 0.0
+            self.store.save(OAuthTokens("still-valid", "refresh", time.time() + 20, "read"))
+            self.status = status
+            self.assertEqual(self.oauth.authorization(), "Bearer still-valid")
+            self.assertEqual(self.store.load().refresh_token, "refresh")
+        sent = len(self.requests)
+        self.assertEqual(self.oauth.authorization(), "Bearer still-valid")
+        self.assertEqual(len(self.requests), sent, "cooldown: no second POST right away")
+        self.oauth._refresh_after = 0.0
+        self.status = 200
+        self.response = {"access_token": "new", "token_type": "Bearer", "expires_in": 3600}
+        self.assertEqual(self.oauth.authorization(), "Bearer new")
+
+    def test_unanswered_refresh_of_an_expired_token_fails_without_clearing(self):
+        self.store.save(OAuthTokens("expired", "refresh", 1, "read"))
+        self.status = 503
+        for _ in range(2):
+            with self.assertRaises(OAuthError):
+                self.oauth.authorization()
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.store.load().refresh_token, "refresh")
+        self.oauth._refresh_after = 0.0
+        self.status = 200
+        self.response = {"access_token": "new", "token_type": "Bearer", "expires_in": 3600}
+        self.assertEqual(self.oauth.authorization(), "Bearer new")
+
+    def test_unreachable_token_endpoint_keeps_credentials(self):
+        import time
+        self.store.save(OAuthTokens("still-valid", "refresh", time.time() + 20, "read"))
+        self.oauth.token_endpoint = "http://127.0.0.1:1/token"
+        self.assertEqual(self.oauth.authorization(), "Bearer still-valid")
+        self.assertEqual(self.store.load().refresh_token, "refresh")
+
     def test_scope_expansion_rejected_and_failed_revocation_clears_locally(self):
         self.response["scope"] = "read admin"
         with self.assertRaises(OAuthError):

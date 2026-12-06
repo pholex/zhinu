@@ -34,6 +34,7 @@ find 的 -exec/-execdir/-ok/-okdir 命令段单独切出来递归扫。
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shlex
@@ -497,6 +498,9 @@ _WRAPPERS: dict[str, tuple[_WrapperSpec, ...]] = {
     "command": (_spec(flag="p v V"),),
     #  `builtin eval '…'` / `builtin command …`：只是点名走内建版本，后面照常执行
     "builtin": (_spec(),),
+    #  多合一二进制：第一个参数才是真正跑的 applet（`busybox rm -rf …`、`busybox sh -c …`）
+    "busybox": (_spec(flag="help list install"),),
+    "toybox": (_spec(flag="help version"),),
     "exec": (_spec(value="a", flag="c l"),),
     #  GNU time 与 BSD time 取并集（bash 关键字 time 只认 -p）
     "time": (_spec(value="f o format output",
@@ -951,7 +955,13 @@ _PRIVILEGE_ESCALATORS = {"sudo", "doas", "su", "pkexec", "runas", "run0"}
 _CONNECTORS = ("&&", "||", ";", "|", "&", "\n")
 
 #  命令名之前的 shell 语法外壳：子 shell/分组、流程关键字、变量赋值、前置重定向
-_SHELL_KEYWORDS = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until"})
+_SHELL_KEYWORDS = frozenset({
+    "!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "coproc", "()",
+})
+#  函数定义的头：`f(){ curl …; }` 分词后 argv[0] 是 `f(){` / `f()`，函数体第一条命令跟在后面
+_FUNCTION_HEAD = re.compile(r"[A-Za-z_][\w.-]*\(\)\{?")
+#  case 分支的模式：`a) curl …`、`*.txt) …`（`(a)` 的左括号由子 shell 那一支先剥掉）
+_CASE_PATTERN = re.compile(r"[^()]*\)")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 _REDIRECTION = re.compile(r"\d*(?:&>>?|>>?|>&|>\||<<<|<<-?|<>|<&|<)")
 
@@ -1015,6 +1025,139 @@ def any_layer(command: str, predicate) -> bool:
         return _scan_script(command, 0, hit, _Budget()) is not None
     except _TooComplex:
         return False
+
+
+def _dynamic_name(token: str) -> bool:
+    """命令名要到运行时才定得下来：变量、命令替换、花括号展开、通配。
+
+    只看 basename——`$HOME/bin/curl` 跑的仍是字面量 curl，目录部分怎么展开不影响是哪条命令。
+    """
+    base = token.replace("\\", "/").rsplit("/", 1)[-1]
+    if "$" in base or "`" in base or "*" in base or "?" in base:
+        return True
+    if "{" in base and "}" in base and ("," in base or ".." in base):
+        return True
+    return "[" in base and "]" in base and base not in {"[", "[["}
+
+
+def _dynamic_word(token: str) -> bool:
+    """参数位上运行时才定得下来的词（变量、命令替换、花括号展开）。"""
+    return "$" in token or "`" in token or ("{" in token and "}" in token and "," in token)
+
+
+_HEREDOC_OPEN = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+#  读 stdin 当源码执行的命令：喂给它们的 here 文档是代码，不是数据
+_STDIN_INTERPRETERS = _SHELLS | {"eval", "source", "."}
+
+
+def _without_data_heredocs(script: str) -> str:
+    """去掉当数据用的 here 文档正文（`cat > x.sh <<'EOF' … EOF`）。
+
+    正文里以 `$VAR`、`$(CC)` 开头的行是文件内容，不是这条命令要跑的东西——
+    当成命令看，写个 Makefile 或脚本都会被判成"命令名核对不了"。开头那行里
+    出现 shell（`bash <<EOF`、`cat <<EOF | sh`）时正文就是代码，原样留下。
+    """
+    if "<<" not in script:
+        return script
+    kept: list[str] = []
+    lines = script.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        kept.append(line)
+        index += 1
+        openers = list(_HEREDOC_OPEN.finditer(line))
+        if not openers:
+            continue
+        is_code = any(_base_name(token) in _STDIN_INTERPRETERS for token in _split(line) or line.split())
+        for opener in openers:
+            dash, delimiter = opener.group(1), opener.group(3)
+            while index < len(lines):
+                body = lines[index]
+                index += 1
+                if (body.lstrip("\t") if dash else body) == delimiter:
+                    break
+                if is_code:
+                    kept.append(body)
+    return "\n".join(kept)
+
+
+def _xargs_placeholder(argv: list[str]) -> str:
+    """xargs 的替换串（`-I{}`、`-I %`、`-i`、`--replace[=…]`、BSD 的 `-J`）；没用替换返回空串。"""
+    for index, token in enumerate(argv[1:], 1):
+        if token in ("-I", "-J"):
+            return argv[index + 1] if index + 1 < len(argv) else ""
+        if token.startswith(("-I", "-J")):
+            return token[2:]
+        if token in ("-i", "--replace"):
+            return "{}"
+        if token.startswith("--replace="):
+            return token[len("--replace="):]
+        if token.startswith("-i") and not token.startswith("--"):
+            return token[2:]
+        if not token.startswith("-"):
+            break
+    return ""
+
+
+def _xargs_splices_code(argv: list[str]) -> bool:
+    """xargs 把 stdin 的内容拼进了命令名或 shell 源码：`xargs -I% sh -c %`、
+    `xargs -I{} {} arg`——跑什么由输入决定，命令里看不出来。
+    拼进普通参数位的（`xargs -I{} cp {} dst`）不算。"""
+    placeholder = _xargs_placeholder(argv)
+    if not placeholder:
+        return False
+
+    def spliced(outer: list[str], depth: int) -> bool:
+        if depth > _MAX_WRAPPER_DEPTH:
+            return True
+        try:
+            inners = unwrap_argv(outer) or []
+        except (_TooComplex, ValueError):
+            return True
+        for inner in inners:
+            if not inner:
+                continue
+            if placeholder in inner[0]:
+                return True
+            if _base_name(inner[0]) in _SHELLS | {"eval"} and any(placeholder in t for t in inner[1:]):
+                return True
+            if spliced(inner, depth + 1):
+                return True
+        return False
+
+    return spliced(argv, 0)
+
+
+def unverifiable(command: str, spec: str) -> bool:
+    """按字面核对不了 `spec` 这条命令模式：命令的某一层里，规则点名的词位上是运行时
+    才拼出来的东西。
+
+    `c=curl; $c x`、`$(printf curl) x`、`{curl,x}`、`/usr/bin/cur? x` 跑的都可能是
+    curl，字面比对一条也对不上——命令名不是字面量时，任何按名字写的规则都无从核对。
+    参数位同理但只看规则写到的那几个词：规则是 `git push*` 时 `git $verb origin`
+    核对不了，`git commit -m "$msg"` 第二个词已经对不上、与这条规则无关。
+    给 deny / ask 规则用：核对不了就不能当作没命中。
+    """
+    words = spec.split()
+    if not words:
+        return False
+
+    def hit(name: str, argv: list[str]) -> bool:
+        if _dynamic_name(argv[0]):
+            return True
+        if name == "xargs" and _xargs_splices_code(argv):
+            return True
+        if not (fnmatch.fnmatch(name, words[0]) or fnmatch.fnmatch(argv[0], words[0])):
+            return False
+        for token, word in zip(argv[1:], words[1:]):
+            if _dynamic_word(token):
+                return True
+            if not fnmatch.fnmatch(token, word):
+                return False
+        return False
+
+    return any_layer(_without_data_heredocs(command), hit)
 
 
 def _privileged_hit(name: str, argv: list[str]) -> str | None:
@@ -1210,8 +1353,27 @@ def _strip_shell_prefix(argv: list[str]) -> list[str]:
         elif match := _REDIRECTION.match(head):
             #  `>/dev/null` 目标粘在一起只占一个 token；`> /dev/null` 要连目标一起跳
             argv = argv[1:] if match.end() < len(head) else argv[2:]
+        elif _FUNCTION_HEAD.fullmatch(head):
+            argv = argv[1:]
+        elif head == "function":
+            #  `function f { curl …; }`：关键字和函数名都不是命令
+            argv = argv[2:]
+        elif head == "case" and "in" in argv[1:]:
+            #  `case x in a) curl …`：跳到 in 之后，分支模式由下一轮剥
+            argv = argv[argv.index("in", 1) + 1 :]
+        elif _CASE_PATTERN.fullmatch(head) and len(argv) > 1:
+            argv = argv[1:]
         else:
             break
+    if argv and argv[-1].endswith(")") and "(" not in argv[-1]:
+        #  子 shell 的右括号粘在最后一个词上（`(echo x | sh)` 切段后是 `sh)`）
+        tail = argv[-1].rstrip(")")
+        argv = [*argv[:-1], tail] if tail else argv[:-1]
+    if argv and not argv[0].startswith("$"):
+        #  重定向粘在命令名后面（`curl<f`、`curl>out`）：shell 在那里断词，命令名只到符号之前
+        cut = min((i for i in (argv[0].find("<"), argv[0].find(">")) if i > 0), default=0)
+        if cut:
+            argv = [argv[0][:cut], *argv[1:]]
     return argv
 
 
@@ -1407,7 +1569,8 @@ def _stdin_scripts(argv: list[str], previous: list[str]) -> list[str]:
     一样看不见，靠确认与沙箱）。连接符是不是管道不细究：多扫一段只会多问一次。
     """
     argv = _strip_shell_prefix(list(argv))
-    if not argv or _base_name(argv[0]) not in _SHELLS:
+    #  `source /dev/stdin <<< '…'` 与 `bash <<< '…'` 是一回事：读 stdin 当源码跑
+    if not argv or _base_name(argv[0]) not in _SHELLS | {"source", "."}:
         return []
     found: list[str] = []
     for index, token in enumerate(argv):
