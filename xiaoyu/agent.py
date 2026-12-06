@@ -5716,6 +5716,11 @@ class Agent:
                         "的参数写到一半时结束，没有收尾信号"
                     ) from None
 
+            if content_parts and not pending:
+                #  纯文本断流不重发（有的端点从不发收尾信号，重发会没完没了），但这段
+                #  话很可能没说完——用户至少得知道，不能当成一条完整的回答悄悄收下
+                self.emit(Notice("[流在没有收尾信号的情况下结束，回答可能不完整]", "warn"))
+
         if self._content_filtered:
             if not content_parts and not pending:
                 #  拒答不是断流：抛出去由 classify 判 fatal，不重发、不换模型
@@ -5892,6 +5897,10 @@ class Agent:
             #  Interrupted（KeyboardInterrupt 子类）复用 _stream_once 里
             #  现成的收尾分支——半截话入历史、残缺 tool_calls 丢弃。
             self._checkpoint()
+            if chunk is None:
+                #  有的兼容端点在流里夹一帧 `data: null` 当保活：SDK 原样解析成 None。
+                #  它不带任何内容，跳过；当成 chunk 去读属性会把整轮炸掉
+                continue
             if self._first_chunk_at is None:
                 self._first_chunk_at = time.monotonic()
             if not self._response_id and isinstance(getattr(chunk, "id", None), str):
