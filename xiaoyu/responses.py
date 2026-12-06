@@ -699,6 +699,10 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
         kind = getattr(event, "type", "")
         if kind == "response.output_text.delta":
             yield _text_chunk(event.delta)
+        elif kind == "response.refusal.delta":
+            #  拒绝的话走单独的事件：当正文交给内核，否则这一轮是"一个字没有"
+            if isinstance(getattr(event, "delta", None), str):
+                yield _text_chunk(event.delta)
         elif kind == "response.output_item.added":
             item = event.item
             if getattr(item, "type", "") == "function_call":

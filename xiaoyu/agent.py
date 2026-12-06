@@ -21,6 +21,7 @@ import time
 import uuid
 from pathlib import Path
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
 from . import (
@@ -746,6 +747,9 @@ def collect_project_docs(
 
     found: list[tuple[str, str, Path]] = []
     for level in levels:
+        #  同一层里正文相同的只收一份：两个名字指向同一个文件（软链、硬链）或内容
+        #  互为拷贝是常见做法，照单全收就是同一段话进两遍、还双倍占预算
+        seen: dict[str, str] = {}
         for name in names:
             path = level / name
             if not path.is_file():
@@ -763,6 +767,11 @@ def collect_project_docs(
                 if sources is not None:
                     sources.append(_InstructionSource(path, "未加载（空文件）", total=0))
                 continue
+            if text in seen:
+                if sources is not None:
+                    sources.append(_InstructionSource(path, f"未加载（与 {seen[text]} 内容相同）", total=len(text)))
+                continue
+            seen[text] = name
             if level == workspace:
                 label = name
             else:
@@ -5907,21 +5916,38 @@ class Agent:
                 self._response_id = chunk.id
             if not self._response_model and isinstance(getattr(chunk, "model", None), str):
                 self._response_model = chunk.model
-            if getattr(chunk, "usage", None):
+            usage = getattr(chunk, "usage", None)
+            if not usage and chunk.choices:
+                #  个别兼容端点把 usage 放在最后一个 choice 里而不是 chunk 顶层。
+                #  只看顶层的话这一轮的用量是 0：不记账、不落锚、超窗也告警不了
+                usage = getattr(chunk.choices[0], "usage", None)
+                if isinstance(usage, dict):
+                    #  SDK 不认识这个位置的字段，原样留成 dict
+                    usage = SimpleNamespace(
+                        prompt_tokens=usage.get("prompt_tokens"),
+                        completion_tokens=usage.get("completion_tokens"),
+                        prompt_tokens_details=SimpleNamespace(
+                            cached_tokens=usage.get("cached_tokens")
+                            or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                        ),
+                    )
+                if not isinstance(getattr(usage, "prompt_tokens", None), int):
+                    usage = None
+            if usage:
                 #  收到 usage 即视为正常收尾：有些端点不发 finish_reason，只在
                 #  最后给一个纯 usage chunk（断流判定见 _stream_once）
                 self._stream_finished = True
-                prompt_tokens = chunk.usage.prompt_tokens or 0
+                prompt_tokens = usage.prompt_tokens or 0
                 self._prompt_tokens_seen = prompt_tokens
-                self._completion_tokens = chunk.usage.completion_tokens
+                self._completion_tokens = usage.completion_tokens
                 #  缓存命中数：三条协议都已归一到 prompt_tokens_details.cached_tokens
                 #  （chat 原生、Messages/Responses 的适配层各自填），没有就是 0
-                details = getattr(chunk.usage, "prompt_tokens_details", None)
+                details = getattr(usage, "prompt_tokens_details", None)
                 self._cached_tokens_seen = int(getattr(details, "cached_tokens", 0) or 0)
                 self.usage.add(
                     route.qualified,
                     prompt_tokens,
-                    chunk.usage.completion_tokens or 0,
+                    usage.completion_tokens or 0,
                 )
                 #  拿到真实 usage 就落锚：它权威覆盖了发请求时的全部消息 + 工具
                 #  schema，之后 context_tokens 只需估算这个位置之后新增的部分
@@ -5970,6 +5996,13 @@ class Agent:
             if delta.content:
                 self.emit(TextDelta(delta.content))
                 content_parts.append(delta.content)
+            if refusal := getattr(delta, "refusal", None):
+                #  模型自己说的"这个我不能帮"走的是单独的字段，不在 content 里。
+                #  不收的话这一轮看起来是空补全：原样重发、轻推、再重发，烧掉好几次
+                #  请求，用户最后只看到"连续返回空回复"，那句拒绝一个字都没见着
+                if isinstance(refusal, str):
+                    self.emit(TextDelta(refusal))
+                    content_parts.append(refusal)
 
             for fragment in delta.tool_calls or []:
                 index = fragment.index
@@ -6264,6 +6297,7 @@ class Agent:
     def _load_nested_doc(self, directory: Path, workspace: Path) -> str:
         """读一个子目录的全部约定文件，分别标注来源并按会话预算截断。"""
         notes: list[str] = []
+        seen: set[str] = set()
         for doc_name in self._PROJECT_DOC_NAMES:
             path = directory / doc_name
             if not path.is_file():
@@ -6272,8 +6306,10 @@ class Agent:
                 text = path.read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
                 continue
-            if not text:
+            if not text or text in seen:
+                #  与同目录另一个名字内容相同（软链或拷贝）：只附一份
                 continue
+            seen.add(text)
             relative = path.relative_to(workspace).as_posix()
             included = min(len(text), max(0, self._nested_docs_budget))
             status = "预算省略" if self._nested_docs_budget <= 0 else "已截断" if included < len(text) else "已加载"

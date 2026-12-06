@@ -409,6 +409,28 @@ class AllKindsTest(unittest.TestCase):
             self.assertIn(verdict.hint, f"[{verdict.hint}，1.0s 后重试（1/2）]")
 
 
+class StaleHeaderTest(unittest.TestCase):
+    """`x-should-retry: false` 只在失败的响应上算数。"""
+
+    def error_with(self, status: int) -> Exception:
+        exc = RuntimeError("overloaded")
+        exc.response = types.SimpleNamespace(  # type: ignore[attr-defined]
+            status_code=status, headers={"x-should-retry": "false"})
+        return exc
+
+    def test_header_on_the_successful_handshake_does_not_block_a_retry(self):
+        #  流内才出的错挂着的是那次 200：它的头管不到之后的事
+        self.assertFalse(errors_mod.told_not_to_retry(self.error_with(200)))
+
+    def test_header_on_a_failed_response_is_obeyed(self):
+        self.assertTrue(errors_mod.told_not_to_retry(self.error_with(529)))
+
+    def test_in_stream_refusal_codes_are_not_retried(self):
+        for code in ("cyber_policy", "sensitive_words_detected"):
+            verdict = classify(StreamFailed(f"Responses 流失败：request blocked（{code}）"))
+            self.assertFalse(verdict.retryable, code)
+
+
 def connect_error(cause: BaseException) -> openai.APIConnectionError:
     """SDK 包过一层的连接失败：底因挂在 __cause__ 上。"""
     request = httpx2.Request("POST", "http://unused/v1/chat/completions")
