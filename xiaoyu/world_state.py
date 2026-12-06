@@ -220,7 +220,10 @@ class WorldState:
         self.baseline = persistable(current)
         if not lines:
             return None
-        head = "以下是恢复会话后的当前环境：" if unknown else "环境有变（只列变了的项）："
+        head = (
+            "以下是当前环境（此前的环境说明已不在上下文里，以这里为准）："
+            if unknown else "环境有变（只列变了的项）："
+        )
         body = "\n".join(f"- {line}" for line in lines)
         text = f"{TAG_OPEN}\n{head}\n{body}\n不必回应本条。\n{TAG_CLOSE}"
         if len(text) > RENDER_CAP:

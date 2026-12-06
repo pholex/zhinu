@@ -84,11 +84,66 @@ class WorldStateTest(AgentTestCase):
             agent.send("二")
         found = notes(agent)
         self.assertEqual(len(found), 1)
-        self.assertIn("恢复会话后", found[0])
+        self.assertIn("此前的环境说明已不在上下文里", found[0])
         self.assertIn("当前模型：main-model", found[0])
         self.assertIn("当前工作目录", found[0])
         self.assertIn("工具：", found[0])
         self.assertNotIn("上下文窗口", found[0])
+
+    def test_note_lost_to_a_history_rewrite_is_restated_in_full(self) -> None:
+        """播报被压缩摘掉或被回滚截掉：模型不再知道环境变过，下一步完整重述。"""
+        agent = self.build([text_turn(), text_turn(), text_turn()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("一")
+            agent.set_mode(modes.AUTO)
+            agent.send("二")
+            first = notes(agent)
+            self.assertEqual(len(first), 1)
+            #  把带着播报的那一轮整段拿掉（回滚、拒答清理、压缩都是这个效果）
+            start = next(i for i, m in enumerate(agent.messages) if m["content"] == "二")
+            agent.drop_from(start, "test")
+            self.assertEqual(notes(agent), [])
+            agent.send("三")
+        found = notes(agent)
+        self.assertEqual(len(found), 1)
+        self.assertIn("此前的环境说明已不在上下文里", found[0])
+        self.assertIn("档位", found[0])
+
+    def test_untouched_notes_are_not_restated(self) -> None:
+        agent = self.build([text_turn(), text_turn(), text_turn()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("一")
+            agent.set_mode(modes.AUTO)
+            agent.send("二")
+            #  改写了历史、但播报还在：不重述
+            agent._history_rewritten()
+            agent.send("三")
+        self.assertEqual(len(notes(agent)), 1)
+
+    def test_reset_does_not_trigger_a_restatement(self) -> None:
+        """清空对话时 system prompt 重建过，环境已经从头说了一遍。"""
+        agent = self.build([text_turn(), text_turn(), text_turn()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("一")
+            agent.set_mode(modes.AUTO)
+            agent.send("二")
+            agent.reset()
+            agent.send("三")
+        self.assertEqual(notes(agent), [])
+
+    def test_plan_entry_note_is_replayed_when_it_falls_out_of_history(self) -> None:
+        agent = self.build([text_turn(), text_turn(), text_turn()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("一")
+            agent.set_mode(modes.PLAN)
+            agent.send("二")
+            entry = agent._plan_enter_note
+            self.assertEqual(sum(m["content"] == entry for m in agent.messages), 1)
+            start = next(i for i, m in enumerate(agent.messages) if m["content"] == entry)
+            agent.drop_from(start, "test")
+            self.assertTrue(agent.plan_mode)
+            agent.send("三")
+        self.assertEqual(sum(m["content"] == entry for m in agent.messages), 1)
 
     def test_note_is_skipped_by_compaction_and_distill(self) -> None:
         agent = self.build([text_turn(), text_turn()])

@@ -10,8 +10,10 @@ import json
 import locale
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -1494,7 +1496,7 @@ def resume_command(argv: list[str]) -> int:
     #  `-p` 的值不参与序号消歧：写在 -p 后面的一定是指令，哪怕它是纯数字
     if args.prompt_opt:
         words = [args.prompt_opt, *words]
-    prompt = compose_prompt(words, read_piped_stdin())
+    prompt = compose_prompt(words, read_piped_stdin(have_prompt=bool(words)))
     if args.prompt_opt is not None and not prompt:
         print(
             ui.error("-p 是一次性执行：指令写在 -p 后面，或从管道给"),
@@ -2528,11 +2530,69 @@ def compose_prompt(arg_words: list[str], piped: str) -> str:
     return prompt
 
 
-def read_piped_stdin() -> str:
-    """stdin 是管道/重定向时读完并返回内容，是终端时返回空串（绝不阻塞等输入）。"""
+#  指令已经写在参数里、stdin 又不像 shell 管道时，等它出第一个字节的宽限（秒）
+_STDIN_GRACE = 1.0
+
+
+def _stdin_is_pipeline() -> bool:
+    """stdin 是 shell 管道或重定向的文件（`cmd | xy …`、`xy … < file`）。
+
+    这两种的写端迟早会关，读到 EOF 是对的——上游慢（`make test | xy 分析`）也得等。
+    其余形态（socket、字符设备）多半是被别的程序拉起时顺手给的一根没人写的线。
+    判不出来按管道处理：宁可照旧等，不丢输入。
+    """
+    try:
+        mode = os.fstat(sys.stdin.fileno()).st_mode
+    except (OSError, ValueError, AttributeError):
+        return True
+    return stat.S_ISFIFO(mode) or stat.S_ISREG(mode)
+
+
+def _read_stdin_with_grace(grace: float) -> str:
+    """宽限期内等 stdin 出第一个字节：等到了就读完，等不到就当它没有输入。
+
+    直接读文件描述符而不经 sys.stdin：放弃等待后读线程还卡在系统调用里，
+    卡在 sys.stdin 的缓冲锁上的话解释器退出时会报错。
+    """
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        return ""
+    chunks: list[bytes] = []
+    first = threading.Event()
+    done = threading.Event()
+
+    def pump() -> None:
+        try:
+            while data := os.read(fd, 65536):
+                chunks.append(data)
+                first.set()
+        except OSError:
+            pass
+        finally:
+            first.set()
+            done.set()
+
+    threading.Thread(target=pump, daemon=True, name="stdin-grace").start()
+    if not first.wait(grace):
+        return ""
+    done.wait()
+    encoding = getattr(sys.stdin, "encoding", None) or "utf-8"
+    return b"".join(chunks).decode(encoding, errors="replace").strip()
+
+
+def read_piped_stdin(have_prompt: bool = False) -> str:
+    """stdin 是管道/重定向时读完并返回内容，是终端时返回空串（绝不阻塞等输入）。
+
+    have_prompt = 指令已经在命令行参数里，stdin 只是可有可无的附带材料。这时
+    stdin 若不是 shell 管道（被别的程序拉起、没人往里写也没人关），只等
+    `_STDIN_GRACE` 秒——否则一条本来能跑的一次性命令会永远卡在读 stdin 上。
+    """
     if sys.stdin.isatty():
         return ""
     try:
+        if have_prompt and not _stdin_is_pipeline():
+            return _read_stdin_with_grace(_STDIN_GRACE)
         return sys.stdin.read().strip()
     except OSError:
         return ""
@@ -2843,7 +2903,8 @@ def main(argv: list[str] | None = None) -> int:
         return acp_main(args)
 
     #  管道输入即指令：`git diff | xiaoyu "写 commit message"`
-    prompt = compose_prompt(prompt_words(args), read_piped_stdin())
+    words = prompt_words(args)
+    prompt = compose_prompt(words, read_piped_stdin(have_prompt=bool(words)))
     if args.prompt_opt is not None and not prompt:
         #  `-p` 明确表了态"这是一次性模式"，却没给指令：掉进交互 REPL 会更让人意外
         print(

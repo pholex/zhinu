@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
+import socket
 import types
 import unittest
 from unittest import mock
 
 import httpx2
 import openai
+
+from xiaoyu import errors as errors_mod
 
 from xiaoyu.errors import (
     ALL_KINDS,
@@ -405,6 +409,14 @@ class AllKindsTest(unittest.TestCase):
             self.assertIn(verdict.hint, f"[{verdict.hint}，1.0s 后重试（1/2）]")
 
 
+def connect_error(cause: BaseException) -> openai.APIConnectionError:
+    """SDK 包过一层的连接失败：底因挂在 __cause__ 上。"""
+    request = httpx2.Request("POST", "http://unused/v1/chat/completions")
+    error = openai.APIConnectionError(message="Connection error.", request=request)
+    error.__cause__ = cause
+    return error
+
+
 class RecoveryLoopTest(AgentTestCase):
     """主循环的重试行为：用假 client 脚本注入错误。"""
 
@@ -418,6 +430,58 @@ class RecoveryLoopTest(AgentTestCase):
             agent.send("hi")
         self.assertEqual(agent.last_assistant_text(), "恢复了")
         fake_sleep.assert_called_once()
+
+    def test_offline_after_a_working_request_waits_on_its_own_budget(self):
+        """断网、换网：这条路由刚才还通，按断网的节奏等，不占普通重试的次数。"""
+        offline = [connect_error(OSError(errno.ENETUNREACH, "Network is unreachable"))] * 6
+        agent = self.build([
+            [chunk(content="先通一次"), usage_chunk(100, 5)],
+            *offline,
+            [chunk(content="网回来了"), usage_chunk(120, 5)],
+        ])
+        buffer = io.StringIO()
+        with mock.patch("xiaoyu.agent.Agent._sleep") as fake_sleep, mock.patch(
+            "xiaoyu.agent.random.uniform", return_value=1.0
+        ), contextlib.redirect_stdout(buffer):
+            agent.send("一")
+            agent.send("二")
+        self.assertEqual(agent.last_assistant_text(), "网回来了")
+        #  六次都等了：普通重试只有两次机会，早就放弃了。2s 起翻倍、30s 封顶
+        self.assertEqual([call.args[0] for call in fake_sleep.call_args_list],
+                         [2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
+        self.assertIn("本机网络不通", buffer.getvalue())
+
+    def test_offline_waiting_is_bounded(self):
+        agent = self.build([
+            [chunk(content="先通一次"), usage_chunk(100, 5)],
+            *[connect_error(socket.gaierror(8, "nodename nor servname provided, or not known"))] * 40,
+        ])
+        with mock.patch("xiaoyu.agent.Agent._sleep") as fake_sleep, mock.patch(
+            "xiaoyu.agent.random.uniform", return_value=1.0
+        ), contextlib.redirect_stdout(io.StringIO()):
+            agent.send("一")
+            with self.assertRaises(openai.APIConnectionError):
+                agent.send("二")
+        waited = sum(call.args[0] for call in fake_sleep.call_args_list)
+        self.assertGreaterEqual(waited, agent._OFFLINE_WINDOW)
+        #  等够上限之后回到普通重试，没有无限等下去
+        self.assertLess(waited, agent._OFFLINE_WINDOW + 120)
+
+    def test_a_route_never_reached_is_not_given_the_long_wait(self):
+        """从没通过的路由连不上，多半是地址写错了：照普通重试尽快报出来。"""
+        agent = self.build([connect_error(socket.gaierror(8, "Name or service not known"))] * 3)
+        with mock.patch("xiaoyu.agent.Agent._sleep") as fake_sleep, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(openai.APIConnectionError):
+                agent.send("一")
+        self.assertEqual(fake_sleep.call_count, 2)
+
+    def test_connection_refused_is_not_offline(self):
+        self.assertFalse(errors_mod.unreachable(
+            connect_error(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))))
+        self.assertTrue(errors_mod.unreachable(
+            connect_error(OSError(errno.EHOSTUNREACH, "No route to host"))))
+        self.assertTrue(errors_mod.unreachable(RuntimeError("[Errno -3] Temporary failure in name resolution")))
 
     def test_fatal_error_raises_immediately(self):
         script = [ValueError("boom")]
@@ -1051,6 +1115,39 @@ def finish_chunk(reason: str = "tool_calls"):
     return types.SimpleNamespace(choices=[choice], usage=None)
 
 
+class NonStandardFinishTest(AgentTestCase):
+    """兼容端点的几种标准之外的收尾原因：不能当成一次正常说完。"""
+
+    def test_upstream_failure_reported_as_a_finish_reason_is_retried(self):
+        for reason in ("network_error", "error"):
+            agent = self.build([
+                [chunk(content="半截"), finish_chunk(reason)],
+                [chunk(content="完整回答"), finish_chunk("stop"), usage_chunk(100, 5)],
+            ])
+            with mock.patch("xiaoyu.agent.Agent._sleep"), contextlib.redirect_stdout(io.StringIO()):
+                agent.send("hi")
+            self.assertEqual(agent.last_assistant_text(), "完整回答", reason)
+            self.assertEqual(len(self.client.completions.calls), 2, reason)
+
+    def test_sensitive_is_a_content_filter(self):
+        agent = self.build([[finish_chunk("sensitive"), usage_chunk(100, 0)]])
+        with mock.patch("xiaoyu.agent.Agent._sleep"), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ContentFiltered):
+                agent.send("hi")
+        self.assertEqual(len(self.client.completions.calls), 1)
+
+    def test_window_exhausted_mid_output_counts_as_length_truncation(self):
+        #  与 length 同治：不当成说完了，而是接着续写
+        agent = self.build([
+            [chunk(content="写到一半"), finish_chunk("model_context_window_exceeded"), usage_chunk(100, 5)],
+            [chunk(content="，续上了"), finish_chunk("stop"), usage_chunk(120, 5)],
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("hi")
+        self.assertEqual(len(self.client.completions.calls), 2)
+        self.assertIn("续上了", agent.last_assistant_text())
+
+
 HALF_WRITE = '{"path": "a.py", "content": "de'
 
 
@@ -1142,6 +1239,8 @@ class ContextOverflowWordingTest(unittest.TestCase):
         "Range of input length should be [1, 98304]",
         "total message token length exceed model limit",
         "prompt is too long: 215000 tokens > 200000 maximum",
+        "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+        "Invalid request: Your request exceeded model token limit: 262144",
     )
 
     def test_every_wording_compacts_whatever_carries_it(self):
@@ -1160,6 +1259,19 @@ class ContextOverflowWordingTest(unittest.TestCase):
     def test_throttle_wording_about_tokens_is_still_not_overflow(self):
         verdict = classify(RuntimeError("Too many tokens, please wait before trying again."))
         self.assertEqual(verdict.kind, "rate_limit")
+
+    def test_daily_token_quota_wording_is_a_throttle(self):
+        verdict = classify(RuntimeError("Too many tokens per day, please wait before trying again."))
+        self.assertEqual(verdict.kind, "rate_limit")
+        self.assertFalse(verdict.should_compact)
+
+    def test_a_429_is_never_reread_as_overflow_by_its_wording(self):
+        for wording in ("Too many tokens, please try again later",
+                        "too many tokens in this window; context window quota applies"):
+            verdict = classify(_DuckStatusError(wording, 429))
+            self.assertEqual(verdict.kind, "rate_limit", wording)
+        #  结构化的超限码不看状态码，照旧认
+        self.assertEqual(classify(_DuckStatusError("prompt is too long", 400)).kind, "context_overflow")
 
 
 class VendorCodeTest(unittest.TestCase):

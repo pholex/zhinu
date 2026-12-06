@@ -87,7 +87,9 @@ from .messages import (
     supports_server_compaction,
     supports_task_budget,
 )
-from .responses import CACHE_KEY, OPERATOR_KEY, REASONING_KEY, TOOL_EXTRAS_KEY
+from .responses import (
+    CACHE_KEY, OPERATOR_KEY, REASONING_KEY, STREAM_MAX_TOKENS, TOOL_EXTRAS_KEY,
+)
 from .invisible import strip_invisible
 from .tools import (
     PURPOSE_PARAM,
@@ -1341,6 +1343,11 @@ class Agent:
         #  环境差量播报的基线：__init__ 末尾 adopt（system prompt 刚说过）
         self.world_state = world_state.WorldState()
         self._logged_baseline: dict[str, Any] | None = None
+        #  历史里应当还在的环境播报条数，与上次核对时的历史版本（见 _restate_lost_notes）
+        self._world_state_notes = 0
+        self._notes_checked_version = -1
+        #  本进程里成功拿到过响应的路由：地址确实是对的，断网时值得多等（见 _OFFLINE_WINDOW）
+        self._reached_routes: set[str] = set()
         #  发请求时的消息条数，usage 到达时用来落锚
         self._request_len = 0
         #  上一次出网投影省略的图片张数：只在张数变化时提示一次，不每个请求唠叨
@@ -2542,6 +2549,8 @@ class Agent:
         #  压缩断路器说的是"那份历史压不动 / 那时的摘要调用不通"，历史没了就不作数
         self.compactor.state.recover()
         self.plan = []
+        #  对话清空、system prompt 重建：环境从头说过一遍了，之前的播报不必补
+        self._world_state_notes = 0
         #  plan 档必须跟着清：它的规则是以 user 消息注入历史的，历史一空模型就
         #  不知道自己在规划态了，留着就是"关卡还在拦、模型却不明白为什么"。
         #  auto 档没有这种历史依赖（模型侧能力与确认档完全一样），予以保留——
@@ -4129,6 +4138,30 @@ class Agent:
         wrapped = not calls and bool(media.text_of(message.get("content")).strip())
         return 0, wrapped
 
+    def _restate_lost_notes(self) -> None:
+        """历史被改写后，把随之丢掉的"常驻说明"补回来。
+
+        环境播报（中途更新的项目指令、切档、换目录）和 plan 档的进入说明都是以
+        一条消息的形式进历史的。压缩把它摘要掉、回滚把它截掉之后，模型就不再知道
+        这些事，而 harness 还按"它知道"在办：plan 档的闸门照拦，模型却不明白为什么。
+        不逐条改写路径去补——历史版本变了就在下一步开头对一次账：
+        播报少了就忘掉基线（下面的 diff 随即完整重述当前环境），plan 档还开着而
+        进入说明不在了就重放一遍。
+        """
+        if self.history_version == self._notes_checked_version:
+            return
+        self._notes_checked_version = self.history_version
+        present = sum(
+            1 for message in self.messages if world_state.is_world_state_note(message.get("content"))
+        )
+        if present < self._world_state_notes:
+            self.world_state.baseline = None
+        self._world_state_notes = present
+        if self.plan_mode and not any(
+            message.get("content") == self._plan_enter_note for message in self.messages
+        ):
+            self._record_operator(self._plan_enter_note)
+
     def _begin_step(
         self, with_tools: bool = True, schemas: tuple[dict[str, Any], ...] | None = None
     ) -> StepContext:
@@ -4138,10 +4171,12 @@ class Agent:
         则要等播报写完后再取（播报本身不改工具，但保持"先定历史、后定快照"的
         单一顺序，读代码的人不用想两种情况）。
         """
+        self._restate_lost_notes()
         note = self.world_state.diff(self)
         if note:
             self._record_operator(note)
             self.compactor.synthetic_user_texts |= {note}
+            self._world_state_notes += 1
         if self.session_log and self.world_state.baseline != self._logged_baseline:
             self._logged_baseline = self.world_state.baseline
             self.session_log.event("world_state", baseline=self.world_state.baseline)
@@ -4368,6 +4403,36 @@ class Agent:
             + tokens.estimate_messages(live)
             + tokens.estimate_tools(self.toolbox.schemas())
         )
+
+    #  输出上限按窗口余量收缩时的三个量：窗口留 1% 不用；没有服务端实测值、
+    #  全靠本地估算时把输入多算 15%；再挤也给输出留这么多 token
+    _WINDOW_HEADROOM = 0.99
+    _ESTIMATE_SLACK = 1.15
+    _MIN_OUTPUT_TOKENS = 1024
+
+    def _fitted_output_cap(self, route: Route) -> int | None:
+        """这次请求该带的输出上限；None = 不干预（照默认，或这条路由本来就不带）。
+
+        输入 + 请求的输出上限超过窗口时，严格的端点直接拒收。默认的 64K 上限在
+        输入过了窗口的七成之后就会撞线（200K 窗口上是 140K 左右），而这种拒收
+        长得和"上下文超限"一样，会被拿去强制压缩——白丢一段历史、白花一次摘要
+        调用，其实把输出上限调小就能过。所以上限取"默认值"与"窗口还剩多少"
+        里小的那个。只在本来就会带上限的路由上做（Messages 协议必带，或用户设了
+        XIAOYU_MAX_OUTPUT_TOKENS）：别的路由由上游自己定默认，不替它们加参数。
+        """
+        default = self.config.max_output_tokens or (
+            STREAM_MAX_TOKENS if self._anthropic_route(route) else None
+        )
+        if default is None or route.model != self.config.model:
+            #  备用路由的窗口未必是 context_limit 说的那个，拿不准就不动
+            return None
+        used = self.context_tokens()
+        if self._anchor is None:
+            used = int(used * self._ESTIMATE_SLACK)
+        room = int(self.config.context_limit * self._WINDOW_HEADROOM) - used
+        if room >= default:
+            return None
+        return max(room, self._MIN_OUTPUT_TOKENS)
 
     @staticmethod
     def _anthropic_route(route: Route) -> bool:
@@ -4792,6 +4857,12 @@ class Agent:
     #  不共享时 N 条路由 × 每条 3 次，一次持续故障放大成 3N 个请求、十几分钟退避；
     #  共享后最坏 N + 4 次，而每条路由仍至少被试一次
     _RECOVERY_BUDGET = 4
+    #  本机到不了对端（断网、换网、VPN 掉线，见 errors.unreachable）时另算的一笔：
+    #  不占上面的次数与预算，按自己的节奏等——2s 起、30s 封顶、累计最多等这么久。
+    #  只对本进程里已经连通过的路由生效：从没通过的多半是地址写错了，早点报出来
+    _OFFLINE_DELAY = 2.0
+    _OFFLINE_MAX_DELAY = 30.0
+    _OFFLINE_WINDOW = 600.0
     #  同一路由连续几次"空补全且 completion_tokens=0"就不再原地重发、直接换路由。
     #  2 而不是 1：单次 0 token 可能正是网关缓存的回放（流式命中时 usage 被改写成 0），
     #  第二次已带缓存绕过，仍是 0 才说明模型真的一个字不出
@@ -5049,6 +5120,9 @@ class Agent:
           撞长度上限的空补全带截断标记、不算空——两者都不会被误判成确定性空补全。
         """
         delay = self._RECOVERY_DELAY
+        #  断网等待：下一次等多久、这次请求累计已经等了多久
+        offline_delay = self._OFFLINE_DELAY
+        offline_waited = 0.0
         #  上一次是空补全 → 这次重发要绕开网关缓存；zero_streak 数连续的 0 token 空补全
         after_empty = False
         zero_streak = 0
@@ -5057,6 +5131,7 @@ class Agent:
             attempt += 1
             try:
                 message = self._stream_once(route, with_tools=with_tools, bypass_cache=after_empty)
+                self._reached_routes.add(route.qualified)
                 empty = (
                     not media.text_of(message.get("content")).strip()
                     and not message.get("tool_calls")
@@ -5114,6 +5189,29 @@ class Agent:
                         #  丢了才重发，所以至多发生一次：下回再拒时已经没有可丢的
                         attempt -= 1
                         continue
+                if (
+                    errors.unreachable(exc)
+                    and route.qualified in self._reached_routes
+                    and offline_waited < self._OFFLINE_WINDOW
+                ):
+                    #  这边的网没了：对面没忙也没坏，几秒的退避等不到它回来，换路由
+                    #  多半同样出不去。不计次、不耗链上的预算，按自己的节奏等到网回来
+                    #  或等够上限；等的过程每次都说清楚在等什么，Ctrl-C 随时能停
+                    wait = min(offline_delay, self._OFFLINE_MAX_DELAY) * random.uniform(0.75, 1.25)
+                    self._log_request(route, attempt, "error", exc=exc, verdict=verdict, wait=wait)
+                    self.emit(
+                        Notice(
+                            f"[连不上 {route.qualified}：本机网络不通或域名解析不了，"
+                            f"{wait:.0f}s 后重试（已等 {offline_waited:.0f}s，"
+                            f"最多等 {self._OFFLINE_WINDOW / 60:.0f} 分钟）]",
+                            "warn",
+                        )
+                    )
+                    self._sleep(wait)
+                    offline_waited += wait
+                    offline_delay *= 2
+                    attempt -= 1
+                    continue
                 retrying = (
                     verdict.retryable
                     and attempt < self._RECOVERY_ATTEMPTS
@@ -5405,6 +5503,8 @@ class Agent:
             request["tools"] = (
                 list(self._step.schemas) if self._step is not None else self.toolbox.schemas()
             )
+        if (cap := self._fitted_output_cap(route)) is not None:
+            request["max_tokens"] = cap
         if self.config.effort:
             #  统一用 chat 的名字出内核；Responses / Messages 两路在 Transport
             #  里各自翻译（见 responses.to_request / messages.to_request）
@@ -5766,15 +5866,19 @@ class Agent:
             if not chunk.choices:
                 continue
 
-            #  收尾原因认两种：内容过滤决定这次"空补全"是拒答还是断流；length 说明
-            #  输出撞了长度上限，最后一个工具调用多半被拦腰截断
+            #  收尾原因：内容过滤决定这次"空补全"是拒答还是断流；length 说明输出撞了
+            #  长度上限，最后一个工具调用多半被拦腰截断。兼容端点还有几种标准之外的
+            #  写法，各归各位——当成正常收尾的话，残缺回复入历史、残缺调用被执行
             finish = getattr(chunk.choices[0], "finish_reason", None)
+            if finish in ("network_error", "error"):
+                #  上游中途出了错却用收尾原因来报：这不是一次完整的回答
+                raise errors.StreamFailed(f"上游以 finish_reason={finish} 结束了这次流")
             if finish:
                 self._stream_finished = True
                 self._finish_reason = str(finish)
-            if finish == "content_filter":
+            if finish in ("content_filter", "sensitive"):
                 self._content_filtered = True
-            elif finish == "length":
+            elif finish in ("length", "model_context_window_exceeded"):
                 self._length_truncated = True
             delta = chunk.choices[0].delta
             if delta is None:

@@ -510,6 +510,17 @@ class CancelTest(AcpCase):
         ]
         self.assertIn("failed", statuses)
 
+    def test_cancelling_the_prompt_request_by_id_cancels_the_turn(self):
+        acp = self.start_acp(_TOOL_SCRIPT + "---\ntext: 不会被看到\n")
+        session_id = self.new_session(acp)
+        self.prompt(acp, session_id, "干活")
+        acp.read_until(self.is_permission)
+        #  点名别的请求 id：与这一轮无关，不该有任何动静
+        acp.send({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "other"}})
+        acp.send({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "p1"}})
+        response, _ = acp.read_until(self.is_response("p1"))
+        self.assertEqual(response["result"]["stopReason"], "cancelled")
+
     def test_cancel_unknown_session_is_silent_noop(self):
         acp = self.start_acp("text: ok\n")
         session_id = self.new_session(acp)

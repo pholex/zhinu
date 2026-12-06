@@ -902,3 +902,41 @@ class HttpInterruptTest(_HttpCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StdioFrameCapTest(unittest.TestCase):
+    """stdio 的一帧是一行：不带换行的超长输出不能被整段吞进内存，也不能让调用方干等。"""
+
+    def test_oversized_frame_drops_the_connection_at_once(self):
+        import sys
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+
+        from xiaoyu import mcp
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = Path(tmp.name) / "flood.py"
+        #  收到第一行请求后，往 stdout 写一大段不带换行的数据，然后一直挂着
+        script.write_text(
+            "import sys, time\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.write('x' * 20000)\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        spec = mcp.ServerSpec(name="flood", command=sys.executable, args=[str(script)], timeout=15.0)
+        server = mcp.McpServer(spec, Path(tmp.name) / "flood.log")
+        self.addCleanup(server.close)
+        started = time.monotonic()
+        with mock.patch.object(mcp, "_STDIO_LINE_CAP", 4096), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaises(mcp.McpError):
+                server.bootstrap()
+        #  握手超时是 30 秒：远早于它失败，说明是当场断开而不是等到超时
+        self.assertLess(time.monotonic() - started, mcp.INIT_TIMEOUT / 2)
+        self.assertIn("超过", stderr.getvalue())
+        self.assertFalse(server.alive())

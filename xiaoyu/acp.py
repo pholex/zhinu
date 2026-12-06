@@ -987,6 +987,8 @@ class _Session:
         #  本会话的当前轮工作线程；turn 状态只在主线程（stdin 分发循环）读写，
         #  会话内同一时刻只有一轮
         self.turn: threading.Thread | None = None
+        #  当前轮对应的 session/prompt 请求 id：client 按请求 id 取消时靠它找回会话
+        self.prompt_request: Any = None
         #  client 下拉框当前显示的模型：轮末与 config.model 对账，粘性降级
         #  （_stream_with_recovery 改 config.model）后发 config_option_update 校正
         self.advertised_model = agent.config.model
@@ -1503,6 +1505,11 @@ class AcpServer:
         elif method == "session/cancel":
             #  notification：无论成败都不回包
             self._handle_cancel(params)
+        elif method == "$/cancel_request":
+            #  按请求 id 取消（协议层的通用取消）：点名的若是某个会话在跑的那次
+            #  session/prompt，就等同于对它发 session/cancel。当成不认识的通知
+            #  丢掉的话，client 以为取消了，这一轮却照跑到底
+            self._handle_cancel_request(params)
         elif req_id is None:
             #  不认识的**通知**：JSON-RPC 规定通知不得应答（连错误也不回）。
             #  宿主发来的扩展通知多半如此，回一个 id 为 null 的错误反而是违规
@@ -1796,6 +1803,7 @@ class AcpServer:
             self._fail(req_id, BUSY, "该会话已有一轮在进行中（可 session/cancel 打断）")
             return
         session.cancelled = False
+        session.prompt_request = req_id
         session.turn = threading.Thread(
             target=self._run_turn,
             args=(req_id, session, content),
@@ -1861,6 +1869,10 @@ class AcpServer:
             session.sink.fail_open_calls(
                 "调用未完成（本轮已取消或出错）" if not error else f"调用未完成（{error}）"
             )
+        if session.cancelled and not error and stop_reason != "refusal":
+            #  取消落在最后一个打断检查点之后、这一轮正常返回之前：没有异常可接，
+            #  但规范要求收到过取消就以 cancelled 收尾，不能回 end_turn
+            stop_reason = "cancelled"
         #  轮末兜底对账：模式在 handler 之后再无事件跟出（异常路径）也不能漏
         session.sink.sync_mode()
         if session.advertised_model != agent.config.model:
@@ -1929,6 +1941,15 @@ class AcpServer:
             #  closed 是明确的收尾原因：事后读日志能把"client 主动关"与"连接断了"分开
             with contextlib.suppress(Exception):
                 log.close("closed")
+
+    def _handle_cancel_request(self, params: dict[str, Any]) -> None:
+        target = params.get("requestId", params.get("id"))
+        if target is None:
+            return
+        for session in list(self._sessions.values()):
+            if session.turn_active() and session.prompt_request == target:
+                self._handle_cancel({"sessionId": session.session_id})
+                return
 
     def _handle_cancel(self, params: dict[str, Any]) -> None:
         session = self._sessions.get(str(params.get("sessionId", "")))
