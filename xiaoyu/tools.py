@@ -12,6 +12,7 @@ from __future__ import annotations
 import atexit
 import collections
 import contextlib
+import difflib
 import fnmatch
 import codecs
 import functools
@@ -315,6 +316,10 @@ def _trim_partial_utf8(data: bytes) -> bytes:
 
 #  等前台命令时多久看一次"有没有人叫停"
 _STOP_POLL_SECONDS = 0.2
+#  命令退出后，再等多久让管道读完。正常情况几毫秒就到 EOF；到不了说明有子进程
+#  还握着它（后台起的服务、没等的进程替换）。留两秒是给 `> >(tee log)` 这类
+#  shell 不等的写端收尾
+_HELD_PIPE_GRACE = 2.0
 
 
 #  杀掉之后等它退出的上限（秒）。kill_tree 返回时整组已收到 SIGKILL（或已自行
@@ -346,9 +351,11 @@ def _wait_bounded(
 ) -> bool:
     """等进程退出、两路管道读完，不超过 deadline；超时返回 False。
 
-    先等进程再等管道：进程退出了而孙进程还握着管道（`sleep 30 &`）时，管道的
-    EOF 迟迟不来——这同样算超时，交给调用方整树杀掉，与 communicate(timeout)
-    的语义一致。
+    先等进程再等管道。进程退出了而它留下的子进程还握着管道（`sleep 30 &`）时，
+    管道的 EOF 迟迟不来：命令本身已经有结果了，不为这个等到超时——再给
+    _HELD_PIPE_GRACE 秒读完残余输出就返回 True，调用方看 pipe.thread 还活着
+    就知道管道被人占着（见 _bash）。等到超时再报"命令超时"是把一条已经成功的
+    命令说成失败，还白等两分钟。
 
     给了 stop_requested 就切成小片等，每片问一次；有人叫停就抛 Interrupted
     （调用方的收尾分支负责整树杀）。宿主的 interrupt() 不是信号，不会自己
@@ -385,6 +392,8 @@ def _wait_bounded(
 
     if not step(process_exited):
         return False
+    hard_deadline = deadline
+    deadline = min(deadline, time.monotonic() + _HELD_PIPE_GRACE)
     for pipe in pipes:
 
         def pipe_drained(seconds: float, pipe: _BoundedPipe = pipe) -> bool:
@@ -392,7 +401,8 @@ def _wait_bounded(
             return not pipe.thread.is_alive()
 
         if not step(pipe_drained):
-            return False
+            #  总时限先到的才是超时；宽限先到的是"管道被留下的子进程占着"
+            return time.monotonic() < hard_deadline
     return True
 
 
@@ -434,6 +444,24 @@ def _partial_chunks(stdout: bytes | str | None, stderr: bytes | str | None) -> s
     if err := _decode_output(stderr).strip():
         chunks.append(f"stderr:\n{err}")
     return "\n".join(chunks)
+
+
+def _attach_interrupted_output(exc: BaseException, pipes: list[_BoundedPipe]) -> None:
+    """命令被打断时，把打断前已经产生的输出挂到异常上，由内核写进这次调用的结果。
+
+    用户多半正是看到了输出才按的打断（测试已经红了、日志已经报错）。不带回去的话，
+    下一轮模型只知道"被中断了"，要么重跑一遍，要么凭空猜跑到了哪儿。
+    进程树此刻已杀，管道很快到 EOF；只等一小会儿，等不到就用已经读到的。
+    """
+    def build() -> str:
+        for pipe in pipes:
+            pipe.thread.join(0.5)
+        partial = _partial_chunks(pipes[0].value(), pipes[1].value())
+        if not partial:
+            return ""
+        return f"命令被打断，已终止整个进程树。以下是打断前已产生的输出：\n{partial}"
+
+    attach_partial(exc, build)
 
 
 class _Undecodable(Exception):
@@ -1357,6 +1385,78 @@ def sensitive_reason(path: Path) -> str | None:
 #  grep 后端输出的 "路径:行号:内容"：取路径用。懒匹配到第一个 ":数字:"，Windows
 #  盘符 "C:\\x\\y.py:12:" 里的 "C:" 后面不是数字，不会被截在那
 _GREP_LINE_PATH = re.compile(r"^(.+?):\d+:")
+#  找相近文件名时一个目录最多看多少项：超大目录不为一句提示去全量排序
+_SIBLING_SCAN_CAP = 5000
+
+
+def _fold_name(name: str) -> str:
+    """文件名的"看起来一样"形态：归一 Unicode 写法、各种空格算同一个、不分大小写。"""
+    folded = unicodedata.normalize("NFKC", name)
+    return "".join(" " if char.isspace() else char for char in folded).casefold()
+
+
+def _near_name_hint(target: Path) -> str:
+    """文件不存在时，同目录里有没有名字相近的；有就说出确切的名字。
+
+    最常见的两种"明明有却打不开"：名字里是不换行窄空格之类的特殊空白（系统
+    截图默认文件名就带），或者同一个字的两种 Unicode 写法（带音标的字母在有的
+    文件系统上按原样比较）。这两种肉眼看不出差别，模型只会反复重试同一个路径。
+    其次才是拼写差一两个字符。只提示、不代为打开：权限规则是按模型写的那个
+    路径判的，悄悄换成另一个文件等于绕过它。敏感文件不出现在提示里。
+    """
+    parent = target.parent
+    try:
+        if not parent.is_dir():
+            return ""
+        names = []
+        with os.scandir(parent) as entries:
+            for index, entry in enumerate(entries):
+                if index >= _SIBLING_SCAN_CAP:
+                    break
+                names.append(entry.name)
+    except OSError:
+        return ""
+    names = [name for name in names if not sensitive_reason(parent / name)]
+    wanted = _fold_name(target.name)
+    same = sorted(name for name in names if _fold_name(name) == wanted)
+    if same:
+        listed = "、".join(repr(name) for name in same[:3])
+        return (
+            f"\n[提示] 同目录下有看起来同名的文件：{listed}"
+            "（差别在特殊空格、Unicode 写法或大小写，照这里的写法原样引用）"
+        )
+    close = difflib.get_close_matches(target.name, names, n=3, cutoff=0.8)
+    if close:
+        return "\n[提示] 同目录下名字相近的有：" + "、".join(close)
+    return ""
+
+
+#  grep 结果里一行最多给模型看多少字符
+_GREP_LINE_CAP = 300
+
+
+def _clip_match_line(line: str, regex: re.Pattern[str] | None) -> str:
+    """把一条过长的匹配行裁到 _GREP_LINE_CAP 以内，并保证裁完还看得到匹配处。
+
+    压缩过的 JS、单行 JSON 一行几万字符，匹配常在几千列之后。只留开头的话，
+    模型拿到的是一行**不含匹配**的文本，还以为搜错了；所以长行改成围着第一处
+    匹配开窗，两头用 … 标出被裁掉的部分。`路径:行号:` 前缀始终保留。
+    """
+    if len(line) <= _GREP_LINE_CAP:
+        return line
+    prefix = ""
+    if found := _GREP_LINE_PATH.match(line):
+        prefix, line = found.group(0), line[found.end():]
+    room = max(40, _GREP_LINE_CAP - len(prefix))
+    if len(line) <= room:
+        return prefix + line
+    hit = regex.search(line) if regex is not None else None
+    if hit is None or hit.end() <= room - 1:
+        return prefix + line[: room - 1] + "…"
+    #  匹配放在窗口靠前三分之一处：后文通常比前文更有用
+    start = max(0, min(hit.start() - room // 3, len(line) - (room - 2)))
+    window = line[start : start + room - 2]
+    return prefix + "…" + window + ("…" if start + len(window) < len(line) else "")
 
 
 def _sensitive_skip_note(files: int) -> str:
@@ -2729,7 +2829,7 @@ class Toolbox:
         if outside and self._is_spill_path(target):
             outside = False
         if not target.exists():
-            return f"ERROR: 文件不存在：{path}"
+            return f"ERROR: 文件不存在：{path}" + _near_name_hint(target)
         if target.is_dir():
             return f"ERROR: {path} 是目录，不是文件。用 list_files 看目录。"
         if error := _unreadable_file_error(target, path):
@@ -2997,7 +3097,7 @@ class Toolbox:
     def _str_replace(self, path: str, old_str: str, new_str: str) -> str:
         target, outside = self._resolve(path)
         if not target.exists():
-            return f"ERROR: 文件不存在：{path}。新建文件请用 write_file。"
+            return f"ERROR: 文件不存在：{path}。新建文件请用 write_file。" + _near_name_hint(target)
         if target.is_dir():
             return f"ERROR: {path} 是目录，不是文件。"
         if not old_str:
@@ -3300,12 +3400,17 @@ class Toolbox:
         if not kept:
             return f"没有匹配：{pattern}" + skip_note
 
+        try:
+            regex: re.Pattern[str] | None = re.compile(pattern)
+        except re.error:
+            #  后端的正则方言比 Python 宽：编不过就退回"留开头"，照样标明截断
+            regex = None
         shown = []
         for line in kept[:max_matches]:
             head, sep, rest = line.partition(":")
             if sep:
                 line = head.replace("\\", "/") + sep + rest
-            shown.append(line[:300])
+            shown.append(_clip_match_line(line, regex))
         note = (
             f"\n... 还有 {len(kept) - max_matches} 条未显示，请缩小范围"
             if len(kept) > max_matches
@@ -3568,14 +3673,22 @@ class Toolbox:
             extra = {"service": service} if service is not None else {}
             if not _wait_bounded(proc, pipes, started + limit, self.stop_requested, **extra):
                 raise subprocess.TimeoutExpired(argv, limit)
+            held = any(pipe.thread.is_alive() for pipe in pipes)
+            if held:
+                #  命令已经退出，它留下的子进程还占着输出管道。收掉它们：不收就成了
+                #  没人跟踪的遗孤，而且读线程会一直挂着。杀完管道随之关闭，再收一次残余
+                _kill_tree(proc)
+                for pipe in pipes:
+                    pipe.thread.join(1.0)
             stdout_raw, stderr_raw = pipes[0].value(), pipes[1].value()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
             #  Ctrl-C 的 SIGINT 只到前台进程组（我们自己）；子进程在独立会话里
             #  收不到，不杀就成遗孤继续跑、还握着管道。中断语义必须是
             #  "真的停掉这条命令"，杀完再上抛给前端打中断提示。
             #  先 SIGTERM 给命令一个清理的机会；宽限期内再按一次 Ctrl-C 即刻强杀
             _kill_tree(proc, grace=_TERM_GRACE_SECONDS)
             _reap(proc)
+            _attach_interrupted_output(exc, pipes)
             raise
         except subprocess.TimeoutExpired:
             #  宽限期内宿主叫停就不再等：直接强杀
@@ -3601,11 +3714,12 @@ class Toolbox:
                 f"exit_status: 124 (timeout)\n{partial or '(无输出)'}"
             )
             return output + _interactive_auth_hint(partial)
-        except Interrupted:
+        except Interrupted as exc:
             #  宿主的 interrupt()：与 Ctrl-C 同一个待遇。打断标志此刻已经立着，
             #  再催一次也看不出区别，所以这条路的宽限不可再打断——有界一秒
             _kill_tree(proc, grace=_TERM_GRACE_SECONDS)
             _reap(proc)
+            _attach_interrupted_output(exc, pipes)
             raise
         except BaseException:
             #  其余一切非正常退出：SIGTERM 被 session_log 转成的 SystemExit、
@@ -3627,6 +3741,11 @@ class Toolbox:
             chunks.append("(无输出)")
         #  超时杀掉的已在上面带着 exit 124 提前返回，这里的信号只可能来自外部
         output = "\n".join(chunks) + _signal_exit_hint(proc.returncode)
+        if held:
+            output += (
+                "\n[命令本身已结束，但它启动的子进程还占着输出管道；这些子进程已被终止。"
+                "要让进程留在后台继续跑，请用 run_in_background]"
+            )
         if escalation:
             #  升权执行的结果打标：用户和模型都要看得出"这次是升权跑的"
             output = f"[沙箱：本次调用已按 {escalation} 升权执行，仅本次生效]\n" + output

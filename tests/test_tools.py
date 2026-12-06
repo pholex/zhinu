@@ -1080,6 +1080,106 @@ class TestBashAndSafety(ToolboxTestCase):
         self.assertTrue(_wait_dead(pid), f"孙进程 {pid} 在超时终止后仍然活着")
 
     @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_finished_command_is_not_reported_as_a_timeout(self) -> None:
+        """命令已经退出、留下的子进程握着管道：按命令自己的结果报，不等到超时。"""
+        import time as time_module
+
+        self._without_sandbox()
+        started = time_module.monotonic()
+        result = self.box.run("bash", {"command": "sleep 60 & echo pid=$!", "timeout": 30})
+        elapsed = time_module.monotonic() - started
+        match = re.search(r"pid=(\d+)", result)
+        self.assertIsNotNone(match, result)
+        pid = int(match.group(1))
+        self.addCleanup(_force_kill, pid)
+        self.assertLess(elapsed, 10, f"等了 {elapsed:.0f}s，仍在等被占着的管道")
+        self.assertTrue(result.startswith("exit_status: 0"), result)
+        self.assertNotIn("超时", result)
+        self.assertIn("run_in_background", result)
+        self.assertTrue(_wait_dead(pid), f"留下的子进程 {pid} 没有被收掉")
+
+    def test_grep_shows_the_match_on_a_very_long_line(self) -> None:
+        """压缩过的单行文件：匹配在几千列之后，结果里也得看得到它。"""
+        (self.root / "bundle.min.js").write_text(
+            "var a=1;" * 600 + "function needleHere(){return 42}" + "var b=2;" * 600 + "\n",
+            encoding="utf-8",
+        )
+        result = self.box.run("grep", {"pattern": "needleHere", "path": "bundle.min.js"})
+        (line,) = [row for row in result.splitlines() if "bundle" in row or "needle" in row]
+        self.assertIn("needleHere", line)
+        self.assertLessEqual(len(line), 300)
+        self.assertIn("…", line)
+
+    def test_grep_clipping_keeps_the_location_prefix_and_marks_the_cut(self) -> None:
+        from xiaoyu.tools import _clip_match_line
+
+        long_line = "src/a.js:7:" + "x" * 1000 + "TARGET" + "y" * 1000
+        clipped = _clip_match_line(long_line, re.compile("TARGET"))
+        self.assertTrue(clipped.startswith("src/a.js:7:…"))
+        self.assertTrue(clipped.endswith("…"))
+        self.assertIn("TARGET", clipped)
+        self.assertLessEqual(len(clipped), 300)
+        #  匹配就在开头：只标尾部被裁
+        head = _clip_match_line("src/a.js:7:TARGET" + "y" * 1000, re.compile("TARGET"))
+        self.assertTrue(head.startswith("src/a.js:7:TARGET"))
+        self.assertTrue(head.endswith("…"))
+        #  模式在 Python 里编不过（后端方言更宽）：退回留开头，仍标明截断
+        self.assertTrue(_clip_match_line("src/a.js:7:" + "z" * 1000, None).endswith("…"))
+        self.assertEqual(_clip_match_line("src/a.js:7:short", re.compile("short")), "src/a.js:7:short")
+
+    def test_missing_file_names_the_lookalike_with_a_special_space(self) -> None:
+        """系统截图的默认文件名带不换行窄空格：模型写的是普通空格，怎么试都打不开。"""
+        real = "Screenshot at 9.41.12\u202fAM.txt"
+        (self.root / real).write_text("x", encoding="utf-8")
+        result = self.box.run("read_file", {"path": "Screenshot at 9.41.12 AM.txt"})
+        self.assertTrue(result.startswith("ERROR: 文件不存在"))
+        self.assertIn(repr(real), result)
+        self.assertIn("特殊空格", result)
+
+    def test_missing_file_suggests_close_spellings_but_never_sensitive_ones(self) -> None:
+        (self.root / "settings.toml").write_text("x", encoding="utf-8")
+        (self.root / ".env").write_text("x", encoding="utf-8")
+        result = self.box.run("read_file", {"path": "setings.toml"})
+        self.assertIn("settings.toml", result)
+        self.assertNotIn(".env", self.box.run("read_file", {"path": ".evn"}))
+        #  没有相近的：就是一句不存在，不硬凑提示
+        self.assertEqual(
+            self.box.run("read_file", {"path": "zzz-nothing-like-it.bin"}),
+            "ERROR: 文件不存在：zzz-nothing-like-it.bin",
+        )
+        edit = self.box.run("str_replace", {"path": "setings.toml", "old_str": "x", "new_str": "y"})
+        self.assertIn("settings.toml", edit)
+
+    def test_ordinary_command_carries_no_held_pipe_note(self) -> None:
+        result = self.box.run("bash", {"command": "echo hi"})
+        self.assertNotIn("占着输出管道", result)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_interrupted_command_keeps_the_output_it_had_produced(self) -> None:
+        """打断前已经打出来的内容挂在异常上带回去，不随打断一起丢掉。"""
+        from xiaoyu import errors as errors_module
+
+        marker = self.root / "started"
+        box = Toolbox(self.config)
+        box.stop_requested = marker.exists
+        with self.assertRaises(errors_module.Interrupted) as caught:
+            box.run("bash", {"command": "echo first-line; echo oops >&2; touch started; sleep 30"})
+        partial = getattr(caught.exception, errors_module.PARTIAL_OUTPUT, "")
+        self.assertIn("命令被打断", partial)
+        self.assertIn("first-line", partial)
+        self.assertIn("oops", partial)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_interrupt_before_any_output_attaches_nothing(self) -> None:
+        from xiaoyu import errors as errors_module
+
+        box = Toolbox(self.config)
+        box.stop_requested = lambda: True
+        with self.assertRaises(errors_module.Interrupted) as caught:
+            box.run("bash", {"command": "sleep 30"})
+        self.assertFalse(getattr(caught.exception, errors_module.PARTIAL_OUTPUT, ""))
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
     def test_kill_tree_ignores_stale_pid_without_group_record(self) -> None:
         """没登记过进程组的已收割进程：不许拿它的旧 pid 去现查进程组。
 
