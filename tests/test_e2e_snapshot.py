@@ -111,6 +111,47 @@ class BatchReadSnapshot(AgentTestCase):
         self.assertIn("尚未看到", actual["results"][1])
 
 
+class OpenAIWebSearchSnapshot(unittest.TestCase):
+    """用真实 SDK 校验搜索请求和带引用回复的可见文本。"""
+
+    def test_scenario(self):
+        import httpx2
+        from openai import OpenAI
+        from xiaoyu.agent import Usage
+        from xiaoyu.config import Config
+        from xiaoyu.providers import Registry
+        from xiaoyu.render import NullSink
+        from xiaoyu.websearch import make_web_search_tool
+
+        url = "https://docs.python.org/3/library/tomllib.html"
+
+        def respond(request):
+            self.assertEqual(request.url.path, "/v1/responses")
+            body = json.loads(request.content)
+            self.assertEqual(body["tools"], [{"type": "web_search"}])
+            self.assertEqual(body["tool_choice"], "required")
+            self.assertIs(body["store"], False)
+            citation = {"type": "url_citation", "url": url, "title": "tomllib",
+                        "start_index": 0, "end_index": 7}
+            return httpx2.Response(200, json={
+                "id": "resp_test", "object": "response", "status": "completed",
+                "output": [
+                    {"type": "web_search_call", "id": "ws_test", "status": "completed",
+                     "action": {"type": "search", "query": "tomllib"}},
+                    {"type": "message", "id": "msg_test", "role": "assistant", "status": "completed",
+                     "content": [{"type": "output_text", "text": "tomllib", "annotations": [citation]}]},
+                ],
+            })
+
+        config = Config.from_env(search_provider="openai", enable_web_search=True)
+        with OpenAI(api_key="test-key", base_url="https://example.invalid/v1",
+                    http_client=httpx2.Client(transport=httpx2.MockTransport(respond))) as client:
+            registry = Registry.for_client(client, name="openai")
+            result = make_web_search_tool(config, registry, Usage(), NullSink()).handler(query="tomllib")
+        self.assertEqual(result, "[联网搜索结论 · 由 gpt-6.2-astra 服务端搜索得出，时效信息以此为准]\n"
+                                 f"tomllib\n来源：\n- {url}")
+
+
 class ApiKeyReferenceSnapshot(E2ECase):
     """缺失的显式引用在配置诊断里报出，不能悄悄使用备用凭据。"""
 

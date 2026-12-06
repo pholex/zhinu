@@ -11,7 +11,7 @@
 搜索、抓取、筛选全在厂商服务端发生，本地不落任何中间结果。
 
 后端按 XIAOYU_SEARCH_PROVIDER 选（config.search_provider）。两种形态：
-- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，xai/grok-4.7 与
+- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，xai/grok-4.7、openai/gpt-6.2-astra 与
   bedrock/openai.gpt-6-luna 走 Responses——搜索模型自己搜、自己写带来源的结论。
   DeepSeek 的 Responses 接口忽略内置搜索，搜索必须单独走 /anthropic；不改变主对话的
   协议。2026-10-03 实测返回服务端搜索调用与结果块。
@@ -49,6 +49,7 @@ class SearchBackend:
 SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
     "xai": SearchBackend("xai", "grok-4.7"),
+    "openai": SearchBackend("openai", "gpt-6.2-astra"),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }
@@ -109,7 +110,7 @@ def make_web_search_tool(
     config: Config, registry: Registry, usage, sink: UISink | None = None
 ) -> Tool:
     """造一个 web_search 工具挂到主 agent 上。usage 记在父级同一本账上；
-    xai 复用 registry 的 client；DeepSeek 搜索单独使用 Messages client，调用后关闭。
+    OpenAI 和 xai 复用 registry 的 client；DeepSeek 搜索单独使用 Messages client，调用后关闭。
     """
     sink = sink or PlainSink()
 
@@ -174,6 +175,9 @@ def make_web_search_tool(
                                                request_timeout(config.request_timeout)) as client:
                         response = client.responses.create(**request)
                 else:
+                    if backend.provider == "openai":
+                        request["tool_choice"] = "required"
+                        request["store"] = False
                     response = registry.client(backend.provider).responses.create(**request)
         except Exception as exc:  # noqa: BLE001 - 搜索失败不该打断主流程
             return (
@@ -206,12 +210,13 @@ def make_web_search_tool(
         else:
             answer = (getattr(response, "output_text", "") or "").strip()
             sources = _citations(response)
-            if backend.provider == "bedrock":
+            if backend.provider in {"openai", "bedrock"}:
+                label = "OpenAI" if backend.provider == "openai" else "Bedrock"
                 if getattr(response, "status", "completed") != "completed":
-                    return "ERROR: Bedrock 联网搜索未完成，请缩小查询范围重试。"
+                    return f"ERROR: {label} 联网搜索未完成，请缩小查询范围重试。"
                 if not sources or not any(getattr(item, "type", None) == "web_search_call"
                                           for item in getattr(response, "output", None) or []):
-                    return "ERROR: Bedrock 未返回搜索调用与来源，不能把模型正文作为已核实的搜索结论。"
+                    return f"ERROR: {label} 未返回搜索调用与来源，不能把模型正文作为已核实的搜索结论。"
         if not answer:
             return "联网搜索没有返回内容。请换个问法，或基于已有信息继续。"
 

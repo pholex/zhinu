@@ -418,7 +418,7 @@ class Config:
     #  子 agent / 宸枢 / explore / eval 一律关：替用户操作电脑只能由主会话经审批来做。
     enable_computer_use: bool = True
     #  web_search 用哪家的内置搜索（websearch.SEARCH_BACKENDS 的键）。
-    #  默认 deepseek：搜索单独走 Anthropic 兼容接口；xai 与 bedrock Mantle 可选。
+    #  默认 deepseek：搜索单独走 Anthropic 兼容接口。
     #  对应后端没配 key 时 web_search 不进 schemas（见 websearch 的 check_fn）。
     search_provider: str = "deepseek"
     #  是否挂 browser 浏览器工具（依赖可选 extra `[browser]` 的 playwright，

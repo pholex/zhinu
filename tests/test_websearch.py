@@ -41,7 +41,7 @@ class TestSearchCommand(unittest.TestCase):
     def test_invalid_or_unconfigured_backend_preserves_selection(self):
         config = _config()
         registry = _registry()
-        for args in ("unknown", "xai extra", "deepseek", "bedrock"):
+        for args in ("unknown", "xai extra", "deepseek", "bedrock", "openai"):
             with self.subTest(args=args):
                 self.assertIn("未改变", search_command(config, registry, args))
                 self.assertEqual(config.search_provider, "xai")
@@ -128,6 +128,27 @@ class TestWebSearchTool(unittest.TestCase):
         request = registry.client("xai").responses.create.last_request
         self.assertEqual(request["model"], "grok-4.7")
         self.assertEqual(request["tools"], [{"type": "web_search"}])
+
+    def test_openai_search_from_session_switch(self):
+        config = _config("deepseek")
+        response = _response(text="查证结果", citations=("https://example.org",))
+        registry = _registry(response, name="openai")
+        usage = Usage()
+        tool = make_web_search_tool(config, registry, usage, NullSink())
+        self.assertIn("已切换", search_command(config, registry, "openai"))
+        self.assertTrue(tool.available())
+        self.assertEqual(tool.handler(query="问题"),
+                         "[联网搜索结论 · 由 gpt-6.2-astra 服务端搜索得出，时效信息以此为准]\n"
+                         "查证结果\n来源：\n- https://example.org")
+        request = registry.client("openai").responses.create.last_request
+        self.assertEqual(request["input"], "问题")
+        self.assertEqual(request["model"], "gpt-6.2-astra")
+        self.assertEqual(request["tools"], [{"type": "web_search"}])
+        self.assertEqual(request["tool_choice"], "required")
+        self.assertIs(request["store"], False)
+        self.assertIn("openai/gpt-6.2-astra", usage.by_model)
+        response.output = response.output[1:]
+        self.assertTrue(tool.handler(query="问题").startswith("ERROR:"))
 
     def test_xai_backend_switch(self):
         registry = _registry(_response(top_citations=("https://c.com",)), name="xai")
