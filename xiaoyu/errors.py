@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import errno
 import re
+import socket
 import ssl
 import sys
 from datetime import datetime, timezone
@@ -381,6 +383,49 @@ def _certificate_failure(exc: BaseException) -> bool:
         if isinstance(current, ssl.SSLCertVerificationError):
             return True
         if "certificate verify failed" in str(current).lower():
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+#  "本机根本到不了对端"的系统错误码：没有路由 / 主机不可达 / 网卡没起来
+_UNREACHABLE_ERRNOS = frozenset(
+    code for code in (
+        getattr(errno, "ENETUNREACH", None), getattr(errno, "EHOSTUNREACH", None),
+        getattr(errno, "ENETDOWN", None),
+    ) if code is not None
+)
+#  异常链被 SDK 包过几层、errno 丢了时按措辞认（各平台的 strerror / getaddrinfo 文案）
+_UNREACHABLE_WORDINGS = (
+    "name or service not known",
+    "nodename nor servname provided",
+    "temporary failure in name resolution",
+    "no address associated with hostname",
+    "getaddrinfo failed",
+    "network is unreachable",
+    "no route to host",
+    "network is down",
+)
+
+
+def unreachable(exc: BaseException) -> bool:
+    """这次失败是本机到不了对端（断网、换网、VPN 掉线、解析不了域名），
+    而不是对端拒绝或出错。
+
+    和别的瞬时错误分开认，是因为它该怎么等不一样：对面没有忙也没有坏，
+    是这边的网没了，几秒钟的退避等不到它回来。连接被拒（对端端口没开）不算——
+    那是对端的事，该换路由。
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror):
+            return True
+        if isinstance(current, OSError) and current.errno in _UNREACHABLE_ERRNOS:
+            return True
+        text = str(current).lower()
+        if any(wording in text for wording in _UNREACHABLE_WORDINGS):
             return True
         current = current.__cause__ or current.__context__
     return False
