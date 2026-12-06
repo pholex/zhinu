@@ -1035,7 +1035,12 @@ class Permissions:
         else:
             shown = resolved.as_posix()
         if fold:
-            return fnmatch.fnmatchcase(shown.casefold(), spec.casefold())
+            #  normcase 不能省：Windows 上规则常写成反斜杠（`~` 展开、绝对路径都是），
+            #  而 shown 是正斜杠。fnmatch.fnmatch 自己会两边都过一遍 normcase，
+            #  换成 fnmatchcase 就得自己做，否则那里的路径 deny 一条都配不上
+            return fnmatch.fnmatchcase(
+                os.path.normcase(shown).casefold(), os.path.normcase(spec).casefold()
+            )
         return fnmatch.fnmatch(shown, spec)
 
     # ---------- 变更 ----------

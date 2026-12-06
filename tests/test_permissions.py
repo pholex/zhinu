@@ -101,6 +101,15 @@ class RuleEvasionTest(unittest.TestCase):
     def test_no_bash_pattern_rule_means_runtime_built_names_are_left_alone(self):
         self.assertEqual(self.perms("deny write_file").decide("bash", {"command": "$c x"}), "ask")
 
+    def test_path_deny_matches_across_slash_styles(self):
+        """Windows 上规则写反斜杠、被比的路径是正斜杠：两边要先统一再比。"""
+        import ntpath
+
+        perms = self.perms("deny read_file(sub\\secret.txt)")
+        with mock.patch("os.path.normcase", ntpath.normcase):
+            self.assertEqual(perms.decide("read_file", {"path": "sub/secret.txt"}), "deny")
+            self.assertEqual(perms.decide("read_file", {"path": "SUB/Secret.txt"}), "deny")
+
     def test_path_deny_ignores_case(self):
         perms = self.perms("deny read_file(~/.ssh/*)", "deny write_file(secrets/*)")
         home = Path.home()
