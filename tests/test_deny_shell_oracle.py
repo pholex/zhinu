@@ -70,7 +70,6 @@ SPELLINGS = (
     "{ scan_probe a; }",
     "(scan_probe a)",
     "! scan_probe a",
-    "coproc scan_probe a; wait",
     #  命令名运行时才拼出来
     "c=scan_probe; $c a",
     'c=scan_probe; "$c" a',
@@ -121,6 +120,8 @@ SPELLINGS = (
 #  照样拿去对判官，但不要求每台机器上都真的跑到
 PLATFORM_DEPENDENT = (
     "echo scan_probe | xargs -I{} {} a",
+    #  coproc 要 bash 4 以上；macOS 自带的 3.2 不认
+    "coproc scan_probe a; wait",
 )
 
 #  套在外面的外壳：{} 处填一种写法

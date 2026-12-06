@@ -158,8 +158,10 @@ class PromptAttachmentTest(unittest.TestCase):
             {"type": "resource", "resource": {"uri": "file:///Users/x/My%20Docs/a.md", "text": "hello"}},
             {"type": "resource_link", "name": "site", "uri": "https://example.com/a%20b"},
         ])
-        self.assertIn("（/Users/x/My Docs/文档.md）", text)
-        self.assertIn('<context uri="/Users/x/My Docs/a.md">', text)
+        #  期望值按本机的路径写法拼：Windows 上显示出来的是反斜杠
+        folder = os.sep.join(["", "Users", "x", "My Docs"])
+        self.assertIn(f"（{folder}{os.sep}文档.md）", text)
+        self.assertIn(f'<context uri="{folder}{os.sep}a.md">', text)
         self.assertIn("https://example.com/a%20b", text)
 
     def test_binary_resource_is_never_dropped_silently(self):
@@ -174,7 +176,7 @@ class PromptAttachmentTest(unittest.TestCase):
                 "uri": "file:///tmp/report.pdf", "mimeType": "application/pdf", "blob": pdf}},
         ])
         self.assertIn("看这个", text)
-        self.assertIn("/tmp/report.pdf", text)
+        self.assertIn(os.sep.join(["", "tmp", "report.pdf"]), text)
         self.assertIn("没有随消息送达", text)
         broken = prompt_content([{"type": "resource", "resource": {"uri": "x", "blob": "@@@"}}])
         self.assertIn("不是有效的 base64", broken)
