@@ -128,6 +128,18 @@ _DESCRIPTION_CAP = 1_000
 _HTTP_BODY_CAP = 10 * 1024 * 1024
 _SSE_EVENT_CAP = 10 * 1024 * 1024
 _HTTP_ERROR_BODY_CAP = 4 * 1024
+#  stdio 的一帧是一行：与 HTTP 应答同一个上限。没有上限的话，server 往 stdout
+#  写一段不带换行的数据（写坏了或有意）就会被读线程整段吞进内存
+_STDIO_LINE_CAP = 10 * 1024 * 1024
+#  会话丢了却不按规范回 404 的 server：重启后丢了会话表，对带着旧会话 id 的
+#  请求回 400 加这类说明。认不出来的话它落进"其余 4xx"，此后每次调用都 400
+_SESSION_LOST_PHRASES = ("server not initialized", "no valid session id", "session not found")
+#  server→client 长流断开后的重开：退避秒数的起点 / 封顶 / 连续失败几次后放弃。
+#  开了不到 _STREAM_MIN_LIFE 秒就断的也算一次失败（免得对端一开就关时空转）
+_STREAM_REOPEN_DELAY = 1.0
+_STREAM_REOPEN_MAX_DELAY = 60.0
+_STREAM_REOPEN_ATTEMPTS = 8
+_STREAM_MIN_LIFE = 5.0
 #  分块读的块大小（单行不带换行时也按这个粒度读，不会一口吞下整行）
 _READ_CHUNK = 64 * 1024
 
@@ -140,7 +152,7 @@ WORKSPACE_FILE = ".mcp.json"
 #  timeout / dropped / rpc（请求在飞时超时 / 进程退出 / server 答了 error），
 #  其余沿用未分类（空串）。
 #    connect          请求没送到（拒绝连接 / DNS / 建连超时）      → 判断线，走重连
-#    session_expired  带会话的请求被回 404（规范：须重新 initialize）→ 判断线，走重连
+#    session_expired  带会话的请求被回 404，或回 400 并说明会话没了（须重新 initialize）→ 判断线，走重连
 #    dropped          请求发出后连接中断（重置 / 对端关闭 / 进程退出）→ 判断线，走重连；结果不确定
 #    auth             401 / 403                                    → 停用，不重试
 #    timeout          请求发出后等应答超时                          → 只报错；结果不确定
@@ -1038,6 +1050,8 @@ class _HttpChannel:
         self._stream: Any = None
         self._stream_thread: threading.Thread | None = None
         self._closed = False
+        #  close() 置位：叫醒正在退避等重开的长流线程
+        self._stream_wake = threading.Event()
 
     # ---- 出站 ----
 
@@ -1158,11 +1172,13 @@ class _HttpChannel:
         """非 2xx 状态码 → 分好类的 McpError（去向见 McpError 分类表）。"""
         code = exc.code
         detail = ""
+        body = ""
         if exc.fp:
             #  只读开头：错误体同样来自不可信的远端，展示也只用得上前 200 字
             with contextlib.suppress(Exception):
                 head = exc.read(_HTTP_ERROR_BODY_CAP)
-                detail = _redact(head.decode("utf-8", "replace"))[:200].strip()
+                body = head.decode("utf-8", "replace")
+                detail = _redact(body)[:200].strip()
         with contextlib.suppress(Exception):
             exc.close()
         suffix = f"：{detail}" if detail else ""
@@ -1180,9 +1196,18 @@ class _HttpChannel:
                 "请把这个 server 的 url 改成最终地址",
                 kind="http", status=code,
             )
-        if code == 404 and self.session_id:
+        if code == 404 and self.session_id and not _method_not_found(body):
+            #  404 但正文是 JSON-RPC 的 method-not-found：server 只是不认这个方法，
+            #  会话还在——当成过期去重连是白折腾
             return McpError(
                 "远端会话已失效（HTTP 404），需要重新握手", kind="session_expired", status=code
+            )
+        if code == 400 and self.session_id and any(
+            phrase in body.lower() for phrase in _SESSION_LOST_PHRASES
+        ):
+            return McpError(
+                "远端会话已失效（HTTP 400：server 不认这个会话），需要重新握手",
+                kind="session_expired", status=code,
             )
         if code in (401, 403):
             challenge = ""
@@ -1209,30 +1234,8 @@ class _HttpChannel:
 
     def open_stream(self, dispatch: Callable[[dict[str, Any]], None]) -> None:
         """尝试开 GET SSE 长流；server 不支持（405）就安静放弃。"""
-        request = urllib.request.Request(
-            self.spec.url, headers=self._headers("text/event-stream"), method="GET"
-        )
-        try:
-            stream = netproxy.urlopen(request, timeout=self._STREAM_TIMEOUT, allow_redirects=False)
-        except urllib.error.HTTPError as exc:
-            #  HTTPError 本身就是一个开着的响应：不关就是把连接留给垃圾回收。
-            #  405 是常态（多数 server 不提供这条流），漏的是每连一个 server 一条
-            with contextlib.suppress(Exception):
-                exc.close()
-            if exc.code in (404, 405, 501):
-                return  # 规范允许不提供这条流
-            print(
-                f"[MCP server {self.spec.name!r} 的事件流打不开：HTTP {exc.code}，"
-                "工具变更通知本次不可用]",
-                file=sys.stderr,
-            )
-            return
-        except (urllib.error.URLError, OSError) as exc:
-            print(
-                f"[MCP server {self.spec.name!r} 的事件流打不开：{exc}，"
-                "工具变更通知本次不可用]",
-                file=sys.stderr,
-            )
+        stream = self._connect_stream(announce=True)
+        if stream is None or stream is False:
             return
         self._stream = stream
         self._stream_thread = threading.Thread(
@@ -1243,27 +1246,96 @@ class _HttpChannel:
         )
         self._stream_thread.start()
 
-    def _pump_stream(self, stream: Any, dispatch: Callable[[dict[str, Any]], None]) -> None:
+    def _connect_stream(self, announce: bool) -> Any:
+        """开一次 GET 长流。返回流对象；None = server 明确不给（不必再试）；
+        False = 这一次没连上（网络问题，值得再试）。"""
+        request = urllib.request.Request(
+            self.spec.url, headers=self._headers("text/event-stream"), method="GET"
+        )
         try:
-            for message in _read_sse(stream):
-                if self._closed:
-                    return
-                dispatch(message)
-        except Exception as exc:  # noqa: BLE001 - 见下：这里只负责安静收场
-            #  长流断了不等于 server 没了（代理超时最常见）：下次 POST 会说话，
-            #  别把一次断流误报成 server 挂了。
-            #  异常类型刻意放到最宽：close() 与本线程的 readline 天然竞态，
-            #  http.client 在竞态瞬间抛什么全看版本（3.14 上是内部 fp 已置空的
-            #  AttributeError，不是 OSError）——按类型枚举必漏，漏了就是每次
-            #  关闭都往 stderr 吐一段 traceback。
-            if not self._closed:
+            return netproxy.urlopen(request, timeout=self._STREAM_TIMEOUT, allow_redirects=False)
+        except urllib.error.HTTPError as exc:
+            #  HTTPError 本身就是一个开着的响应：不关就是把连接留给垃圾回收。
+            #  405 是常态（多数 server 不提供这条流），漏的是每连一个 server 一条
+            with contextlib.suppress(Exception):
+                exc.close()
+            if exc.code in (404, 405, 501):
+                return None  # 规范允许不提供这条流
+            if announce:
                 print(
-                    f"[MCP server {self.spec.name!r} 的事件流中断：{exc}]", file=sys.stderr
+                    f"[MCP server {self.spec.name!r} 的事件流打不开：HTTP {exc.code}，"
+                    "工具变更通知本次不可用]",
+                    file=sys.stderr,
                 )
-            return
+            #  5xx 是 server 一时的问题；其余 4xx 是它明确拒绝，再试也一样
+            return False if exc.code >= 500 else None
+        except (urllib.error.URLError, OSError) as exc:
+            if announce:
+                print(
+                    f"[MCP server {self.spec.name!r} 的事件流打不开：{exc}，"
+                    "工具变更通知本次不可用]",
+                    file=sys.stderr,
+                )
+            return False
+
+    def _pump_stream(self, stream: Any, dispatch: Callable[[dict[str, Any]], None]) -> None:
+        """读长流；断了就按退避重开，重开后补一次"工具清单可能变了"。
+
+        长流断开最常见的原因是中间代理的空闲超时，server 本身好好的。不重开的话
+        此后 server 推的工具变更通知全都收不到——清单被换了要等到下次重连才发现。
+        断流期间漏掉的通知无从得知，所以每次重开成功都当作收到过一条。
+        """
+        failures = 0
+        while True:
+            opened = time.monotonic()
+            reason = "对端关闭"
+            try:
+                for message in _read_sse(stream):
+                    if self._closed:
+                        return
+                    dispatch(message)
+            except Exception as exc:  # noqa: BLE001 - 见下：这里只负责安静收场
+                #  长流断了不等于 server 没了（代理超时最常见）：下次 POST 会说话，
+                #  别把一次断流误报成 server 挂了。
+                #  异常类型刻意放到最宽：close() 与本线程的 readline 天然竞态，
+                #  http.client 在竞态瞬间抛什么全看版本（3.14 上是内部 fp 已置空的
+                #  AttributeError，不是 OSError）——按类型枚举必漏，漏了就是每次
+                #  关闭都往 stderr 吐一段 traceback。
+                reason = str(exc)
+            with contextlib.suppress(Exception):
+                stream.close()
+            if self._closed:
+                return
+            failures = failures + 1 if time.monotonic() - opened < _STREAM_MIN_LIFE else 1
+            while True:
+                if failures > _STREAM_REOPEN_ATTEMPTS:
+                    print(
+                        f"[MCP server {self.spec.name!r} 的事件流中断（{reason}），重开未成功："
+                        "之后的工具变更通知收不到，/mcp reconnect 可重连]",
+                        file=sys.stderr,
+                    )
+                    return
+                delay = min(
+                    _STREAM_REOPEN_DELAY * 2 ** (failures - 1), _STREAM_REOPEN_MAX_DELAY
+                )
+                if self._stream_wake.wait(delay) or self._closed:
+                    return
+                reopened = self._connect_stream(announce=False)
+                if reopened is None or self._closed:
+                    if reopened:
+                        with contextlib.suppress(Exception):
+                            reopened.close()
+                    return
+                if reopened is not False:
+                    break
+                failures += 1
+            stream = self._stream = reopened
+            with contextlib.suppress(Exception):
+                dispatch({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
     def close(self) -> None:
         self._closed = True
+        self._stream_wake.set()
         if self._stream is not None:
             with contextlib.suppress(Exception):
                 self._stream.close()
@@ -1282,6 +1354,17 @@ class _HttpChannel:
                 exc.close()
         except Exception:  # noqa: BLE001 - 尽力而为：关会话失败不该拦住关闭
             pass
+
+
+def _method_not_found(body: str) -> bool:
+    """错误体是 JSON-RPC 的 method-not-found（-32601）。"""
+    if "-32601" not in body:
+        return False
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError, RecursionError):
+        return False
+    return isinstance(error, dict) and error.get("code") == -32601
 
 
 def _hang_up(response: Any) -> None:
@@ -2151,7 +2234,17 @@ class McpServer:
         proc = self._proc
         assert proc is not None and proc.stdout is not None
         try:
-            for line in proc.stdout:
+            while line := proc.stdout.readline(_STDIO_LINE_CAP + 1):
+                if len(line) > _STDIO_LINE_CAP and not line.endswith("\n"):
+                    #  一帧超过上限：后面还有多少没法知道，也没法从半截里找回帧边界。
+                    #  当场收掉这条连接（落到下面的 except），在等的请求立刻失败、
+                    #  之后走重连——而不是把整段吞进内存，或让调用方各自干等到超时
+                    print(
+                        f"[MCP server {self.spec.name!r} 的一帧输出超过 "
+                        f"{_STDIO_LINE_CAP // (1024 * 1024)} MiB 上限，已断开]",
+                        file=sys.stderr,
+                    )
+                    raise McpError("stdout 单帧超过上限", kind="too_large")
                 line = line.strip()
                 if not line:
                     continue

@@ -338,6 +338,8 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
     redirect_to = ""
     #  超大应答类动作的数据量（用例把客户端上限临时调小到它之下）
     big = 100 * 1024
+    #  非 None = GET 长流不推任何东西、这么多秒后断开
+    stream_life: float | None = None
 
     def log_message(self, *args):  # 别把请求日志打进测试输出
         pass
@@ -465,6 +467,18 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
                 self._send_status(404)
             elif action in ("401", "500"):
                 self._send_status(int(action), b"nope")
+            elif action == "400-session":
+                #  丢了会话表却不按规范回 404 的 server
+                cls.sessions.discard(session)
+                self._send_status(400, json.dumps({
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32000, "message": "Bad Request: Server not initialized"},
+                }).encode())
+            elif action == "404-method":
+                self._send_status(404, json.dumps({
+                    "jsonrpc": "2.0", "id": message.get("id"),
+                    "error": {"code": -32601, "message": "Method not found"},
+                }).encode())
             elif action == "hang":
                 cls.stop.wait(3)
                 self.close_connection = True
@@ -496,9 +510,16 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        cls.record["streams"] = cls.record.get("streams", 0) + 1
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if cls.stream_life is not None:
+            #  什么都不推、过一会儿就断：中间代理空闲超时的样子
+            self.wfile.flush()
+            cls.stop.wait(cls.stream_life)
+            self.close_connection = True
+            return
         notice = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
         self.wfile.write(f"data: {json.dumps(notice)}\n\n".encode())
         self.wfile.flush()
@@ -527,6 +548,7 @@ class _HttpServerCase(unittest.TestCase):
         _McpHttpHandler.init_version = "2025-06-18"
         _McpHttpHandler.require_auth = ""
         _McpHttpHandler.redirect_to = ""
+        _McpHttpHandler.stream_life = None
         self.serve()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/mcp"
         self.tmp = tempfile.TemporaryDirectory()
@@ -651,6 +673,41 @@ class HttpTransportTest(_HttpServerCase):
             #  等满超时（10s 是异常兜底，不该出现在正常路径的耗时里）
             _McpHttpHandler.stop.set()
 
+    def test_dropped_get_stream_is_reopened_and_tools_are_rechecked(self):
+        """长流被中间代理掐断：重开，并当作漏过一条工具变更通知。"""
+        _McpHttpHandler.offer_stream = True
+        _McpHttpHandler.stream_life = 0.05
+        for name, value in (("_STREAM_REOPEN_DELAY", 0.05), ("_STREAM_MIN_LIFE", 0.0)):
+            patcher = mock.patch.object(mcp, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server = self.make_server()
+        fired = threading.Event()
+        server.on_tools_changed = fired.set
+        server.bootstrap()
+        #  夹具这条流自己不推通知：能触发只可能来自重开之后补的那一次
+        self.assertTrue(fired.wait(10), "长流重开后没有重新核对工具清单")
+        self.assertGreaterEqual(_McpHttpHandler.record["streams"], 2)
+
+    def test_stream_reopen_gives_up_after_repeated_failures(self):
+        _McpHttpHandler.offer_stream = True
+        _McpHttpHandler.stream_life = 0.01
+        for name, value in (("_STREAM_REOPEN_DELAY", 0.01), ("_STREAM_REOPEN_MAX_DELAY", 0.02),
+                            ("_STREAM_REOPEN_ATTEMPTS", 3)):
+            patcher = mock.patch.object(mcp, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server = self.make_server()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            server.bootstrap()
+            thread = server._http._stream_thread
+            thread.join(10)
+        self.assertFalse(thread.is_alive(), "一开就断的流不该无限重开")
+        self.assertIn("重开未成功", stderr.getvalue())
+        #  长流没了不等于 server 没了
+        self.assertEqual(server.call_tool("echo", {"text": "ok"}), "远端回显：ok")
+
     def test_missing_get_stream_is_not_a_failure(self):
         """server 回 405 = 不提供长流，规范允许，不能因此判 server 有问题。"""
         server = self.make_server()  # offer_stream=False
@@ -713,6 +770,36 @@ class HttpFailureTest(_HttpServerCase):
             lambda: manager._states["remote"] == "ready" and server.alive(),
             message=f"未能重连：{manager._states['remote']}",
         )
+
+    def test_session_lost_reported_as_400_reconnects_too(self):
+        """重启后丢了会话表的 server 常回 400 而不是 404：同样要重新握手。"""
+        manager = self.make_manager()
+        echo = find_tool(manager, "__echo")
+        _McpHttpHandler.actions = ["400-session"]
+        out = echo.handler(text="x")
+        self.assertIn("会话已失效", out)
+        self.assertIn("后台正在自动重连", out)
+        self.wait_reconnected(manager)
+        self.assertEqual(find_tool(manager, "__echo").handler(text="回"), "远端回显：回")
+
+    def test_plain_400_is_not_mistaken_for_a_lost_session(self):
+        manager = self.make_manager()
+        echo = find_tool(manager, "__echo")
+        _McpHttpHandler.require_session = False
+        with mock.patch.object(mcp, "_SESSION_LOST_PHRASES", ("这句话不会出现",)):
+            _McpHttpHandler.actions = ["400-session"]
+            out = echo.handler(text="x")
+        self.assertNotIn("会话已失效", out)
+        self.assertEqual(manager._states["remote"], "ready")
+
+    def test_404_method_not_found_keeps_the_session(self):
+        manager = self.make_manager()
+        echo = find_tool(manager, "__echo")
+        _McpHttpHandler.actions = ["404-method"]
+        out = echo.handler(text="x")
+        self.assertNotIn("会话已失效", out)
+        self.assertEqual(manager._states["remote"], "ready")
+        self.assertEqual(echo.handler(text="回"), "远端回显：回")
 
     def test_session_expired_reconnects_and_tools_come_back(self):
         manager = self.make_manager()
