@@ -1255,6 +1255,19 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             )
         ),
     )
+
+    @app.exception_handler(Exception)
+    async def unhandled(_request: Any, exc: Exception) -> Any:
+        """没人接的异常也按 JSON 回。
+
+        别的出错路径都是 `{"detail": …}`；这里漏出去的话调用方拿到的是一句纯文本
+        "Internal Server Error"，按 JSON 解析当场再炸一次，真正的原因反而看不见。
+        只给异常类型：正文可能带着路径、参数甚至凭据，那些留在服务端日志里。
+        """
+        return JSONResponse(
+            {"detail": {"code": "internal_error", "message": f"服务内部错误（{type(exc).__name__}）"}},
+            status_code=500,
+        )
     #  会话注册表挂到 app.state：测试 / 运维脚本可直接查会话对象（包括私有 MCP manager）
     app.state.sessions = sessions
     app.state.catalog = catalog

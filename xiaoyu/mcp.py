@@ -1617,14 +1617,27 @@ class McpServer:
                 self._count_live(True)
             except McpError as exc:
                 self.start_error = str(exc)
+                self.started = True
                 self.close()
                 raise
             except Exception as exc:  # noqa: BLE001 - 统一包成 McpError 往上抛
                 self.start_error = f"{type(exc).__name__}: {exc}"
+                self.started = True
                 self.close()
                 raise McpError(self.start_error) from exc
-            finally:
+            except BaseException:
+                #  握手到一半被打断（Ctrl-C）。原来这里只把 started 置真就走了：
+                #  记成"已启动且没出错"的话，进程在跑、握手没做、工具清单是空的——之后的调用
+                #  拿这份空清单去对账，把"一个工具都没有"写进 schema 缓存，这个
+                #  server 的工具从此在本场和以后每一场会话里都消失。
+                #  收掉半截进程，按一次启动失败记下来：之后的调用立刻拿到一句能照着做的
+                #  报错（/mcp reconnect），缓存里的工具清单原样留着
+                self.start_error = "上次启动被打断，握手没有完成"
                 self.started = True
+                with contextlib.suppress(Exception):
+                    self.close()
+                raise
+            self.started = True
 
     def _start_locked(self) -> None:
         spec = self.spec
@@ -2616,6 +2629,10 @@ _SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "allOf", "prefixItems")
 _SCHEMA_ONE_KEYS = ("items", "additionalProperties", "not", "if", "then", "else")
 
 
+#  枚举值的 Python 类型 → JSON Schema 类型名（bool 要单列：它是 int 的子类）
+_ENUM_VALUE_TYPES: dict[type, str] = {str: "string", bool: "boolean", int: "integer", float: "number"}
+
+
 def _normalize_schema(node: Any) -> Any:
     """server 返回的 inputSchema 最小消毒。
 
@@ -2655,6 +2672,11 @@ def _normalize_schema(node: Any) -> Any:
     properties = node.get("properties")
     if "type" not in node and isinstance(properties, dict):
         node["type"] = "object"
+    if "type" not in node and isinstance(node.get("enum"), list) and node["enum"]:
+        #  只给了枚举值没写类型：有的端点整份工具清单都拒收。值的类型一致就补上
+        kinds = {_ENUM_VALUE_TYPES.get(type(value)) for value in node["enum"]}
+        if len(kinds) == 1 and None not in kinds:
+            node["type"] = kinds.pop()
     if isinstance(node.get("required"), list) and isinstance(properties, dict):
         node["required"] = [name for name in node["required"] if name in properties]
     node = _collapse_const_union(node)

@@ -746,6 +746,22 @@ class TestProjectInstructions(AgentTestCase):
         self.assertEqual(len(docs[0][1].split("\n…", 1)[0]), 12_000 - len("子项目细则"))
         self.assertIn("../AGENTS.md", docs[0][1])
 
+    def test_identical_files_in_one_directory_are_loaded_once(self) -> None:
+        """两个名字指向同一份内容（软链或拷贝）：正文只进一遍，不双倍占预算。"""
+        from xiaoyu.agent import _InstructionSource, collect_project_docs
+
+        (self.root / "AGENTS.md").write_text("同一份约定", encoding="utf-8")
+        (self.root / "CLAUDE.md").write_text("同一份约定\n", encoding="utf-8")
+        sources: list[_InstructionSource] = []
+        docs = collect_project_docs(self.root, ("AGENTS.md", "CLAUDE.md"), cap=12_000, sources=sources)
+        self.assertEqual([label for label, _ in docs], ["AGENTS.md"])
+        skipped = [s for s in sources if s.path.name == "CLAUDE.md"]
+        self.assertIn("内容相同", skipped[0].status)
+        #  内容不同的照旧各收各的
+        (self.root / "CLAUDE.md").write_text("另一份约定", encoding="utf-8")
+        both = collect_project_docs(self.root, ("AGENTS.md", "CLAUDE.md"), cap=12_000)
+        self.assertEqual(len(both), 2)
+
     def test_budget_exhausted_shallow_doc_omitted_with_note(self) -> None:
         from xiaoyu.agent import collect_project_docs
 

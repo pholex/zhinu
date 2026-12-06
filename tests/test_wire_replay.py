@@ -152,6 +152,27 @@ class ChatWireTest(WireCase):
         self.assertEqual(cassette.served, 2)
 
 
+class RefusalAndUsageTest(WireCase):
+    def test_a_refusal_is_shown_once_instead_of_resent_as_an_empty_reply(self) -> None:
+        """模型的拒绝走单独的字段：不收就是空补全，会被重发、轻推好几轮。"""
+        for protocol, name in (("chat", "chat-refusal"), ("responses", "responses-refusal")):
+            with self.subTest(protocol=protocol):
+                cassette = Cassette(name)
+                agent = self.agent_for(cassette, protocol)
+                screen = self.send(agent)
+                cassette.verify()  # 恰好一次请求
+                self.assertEqual(agent.last_assistant_text(), "这个请求我帮不了。")
+                self.assertNotIn("空补全", screen)
+
+    def test_usage_reported_inside_the_last_choice_is_counted(self) -> None:
+        cassette = Cassette("chat-usage-in-choice")
+        agent = self.agent_for(cassette, "chat")
+        self.send(agent)
+        cassette.verify()
+        self.assertEqual(agent.usage.prompt_tokens, 20)
+        self.assertEqual(agent.usage.completion_tokens, 5)
+
+
 class ReplayDisciplineTest(WireCase):
     def test_a_request_beyond_the_recording_fails_the_test(self) -> None:
         cassette = Cassette("chat-text")

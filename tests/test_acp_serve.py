@@ -144,3 +144,52 @@ class IdleNoticeTest(unittest.TestCase):
     def test_piggyback_only_notices_stay_silent(self):
         self.assertEqual(self.notice(active=False, wake=False), "")
         self.assertEqual(self.notice(active=False, text="  "), "")
+
+
+class PromptAttachmentTest(unittest.TestCase):
+    """prompt 里的附件：读不了的要留一句话，地址要是模型能直接拿去用的。"""
+
+    def test_file_uris_are_shown_as_local_paths(self):
+        from xiaoyu.acp import prompt_content
+
+        text = prompt_content([
+            {"type": "resource_link", "name": "文档.md",
+             "uri": "file:///Users/x/My%20Docs/%E6%96%87%E6%A1%A3.md"},
+            {"type": "resource", "resource": {"uri": "file:///Users/x/My%20Docs/a.md", "text": "hello"}},
+            {"type": "resource_link", "name": "site", "uri": "https://example.com/a%20b"},
+        ])
+        self.assertIn("（/Users/x/My Docs/文档.md）", text)
+        self.assertIn('<context uri="/Users/x/My Docs/a.md">', text)
+        self.assertIn("https://example.com/a%20b", text)
+
+    def test_binary_resource_is_never_dropped_silently(self):
+        import base64
+
+        from xiaoyu.acp import prompt_content
+
+        pdf = base64.b64encode(b"%PDF-1.7 not an image").decode()
+        text = prompt_content([
+            {"type": "text", "text": "看这个"},
+            {"type": "resource", "resource": {
+                "uri": "file:///tmp/report.pdf", "mimeType": "application/pdf", "blob": pdf}},
+        ])
+        self.assertIn("看这个", text)
+        self.assertIn("/tmp/report.pdf", text)
+        self.assertIn("没有随消息送达", text)
+        broken = prompt_content([{"type": "resource", "resource": {"uri": "x", "blob": "@@@"}}])
+        self.assertIn("不是有效的 base64", broken)
+
+    def test_image_blob_is_received_as_an_image(self):
+        import base64
+
+        from xiaoyu.acp import prompt_content
+
+        png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+               b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0"
+               b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82")
+        content = prompt_content([
+            {"type": "text", "text": "x"},
+            {"type": "resource", "resource": {"uri": "file:///tmp/a.png", "blob": base64.b64encode(png).decode()}},
+        ])
+        self.assertIsInstance(content, list)
+        self.assertEqual(len(content), 2)

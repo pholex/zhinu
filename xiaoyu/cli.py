@@ -514,6 +514,22 @@ def add_stats_flag(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def fail_before_run(message: str, output_format: str, code: int = 2, *, warn: bool = False) -> int:
+    """一次性模式还没开跑就失败（没配 provider、会话找不到、schema 不合法）时的统一出口。
+
+    给人看的那句照旧打到 stderr。要了 json / stream-json 的调用方另外在 stdout
+    拿到一个带 `error` 的收尾对象，形状与正常跑完时相同——否则 `> result.json`
+    得到的是空文件，脚本只能看到 jq 解析失败，看不到原因。
+    """
+    print((ui.warning if warn else ui.error)(message), file=sys.stderr)
+    if output_format != "text":
+        payload: dict[str, Any] = {"result": "", "error": message}
+        if output_format == "stream-json":
+            payload = {"kind": "result", **payload}
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
+    return code
+
+
 def add_output_format(parser: argparse.ArgumentParser) -> None:
     """--output-format：主命令与 resume 共用（都只在一次性模式下生效）。"""
     parser.add_argument(
@@ -1480,8 +1496,7 @@ def resume_command(argv: list[str]) -> int:
     if index is None and args.index is not None and looks_like_session_id(args.index):
         by_id = find_by_id(args.index)
         if by_id is None:
-            print(ui.error(f"找不到会话 {args.index}"), file=sys.stderr)
-            return 2
+            return fail_before_run(f"找不到会话 {args.index}", args.output_format)
         words = list(args.prompt)
     elif index is None and args.index is not None:
         #  具名会话的名字（`--session-id`、终端集成的 `term-…`）也算点名：`@x` 收尾那行
@@ -1491,8 +1506,7 @@ def resume_command(argv: list[str]) -> int:
         if (by_id := find_by_name(args.index)) is not None:
             words = list(args.prompt)
         elif args.index.startswith(TERM_SESSION_PREFIX):
-            print(ui.error(f"找不到会话 {args.index}"), file=sys.stderr)
-            return 2
+            return fail_before_run(f"找不到会话 {args.index}", args.output_format)
     #  `-p` 的值不参与序号消歧：写在 -p 后面的一定是指令，哪怕它是纯数字
     if args.prompt_opt:
         words = [args.prompt_opt, *words]
@@ -1515,8 +1529,7 @@ def resume_command(argv: list[str]) -> int:
     try:
         output_schema = load_output_schema(args.output_schema)
     except ValueError as exc:
-        print(ui.error(str(exc)), file=sys.stderr)
-        return 2
+        return fail_before_run(str(exc), args.output_format)
 
     workspace = Path.cwd().resolve()
     sessions = list_sessions(workspace=None if args.all else str(workspace))
@@ -1524,6 +1537,8 @@ def resume_command(argv: list[str]) -> int:
         #  当前工作区没有就退回全量列表，别让用户空手而归
         sessions = list_sessions()
     if not sessions and by_id is None:
+        if args.output_format != "text":
+            return fail_before_run("没有可恢复的会话。", args.output_format, 1, warn=True)
         print(ui.warning("没有可恢复的会话。"))
         return 1
 
@@ -1533,8 +1548,7 @@ def resume_command(argv: list[str]) -> int:
         chosen = sessions[0]
     elif index is not None:
         if not 1 <= index <= len(sessions):
-            print(ui.error(f"序号超出范围（1-{len(sessions)}）"), file=sys.stderr)
-            return 2
+            return fail_before_run(f"序号超出范围（1-{len(sessions)}）", args.output_format)
         chosen = sessions[index - 1]
     elif prompt:
         #  一次性执行不进交互列表：默认最近一个（"继续上一场"的惯例语义）
@@ -1550,9 +1564,10 @@ def resume_command(argv: list[str]) -> int:
     try:
         loaded = load_messages(chosen.path)
     except (OSError, ValueError) as exc:
-        print(ui.error(f"无法恢复：{exc}"), file=sys.stderr)
-        return 2
+        return fail_before_run(f"无法恢复：{exc}", args.output_format)
     if not loaded:
+        if args.output_format != "text":
+            return fail_before_run("该会话没有可恢复的消息。", args.output_format, 1, warn=True)
         print(ui.warning("该会话没有可恢复的消息。"))
         return 1
 
@@ -1638,8 +1653,7 @@ def resume_command(argv: list[str]) -> int:
         agent.suggestions_enabled = config.suggestions and not prompt
         agent.suggest_in_result = bool(prompt and args.suggestions)
     except MissingConfig as exc:
-        print(ui.error(str(exc)), file=sys.stderr)
-        return 2
+        return fail_before_run(str(exc), args.output_format if prompt else "text")
     install_exit_logging(agent.session_log)
     agent.show_stats = args.stats
 
@@ -2924,8 +2938,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         output_schema = load_output_schema(args.output_schema)
     except ValueError as exc:
-        print(ui.error(str(exc)), file=sys.stderr)
-        return 2
+        return fail_before_run(str(exc), args.output_format)
     if (args.images or args.paste) and not prompt:
         print(
             ui.error("--image/--paste 只用于一次性模式（交互模式里用 Ctrl-V 直接贴图）"),
@@ -2996,8 +3009,7 @@ def main(argv: list[str] | None = None) -> int:
         agent.suggestions_enabled = config.suggestions and not prompt
         agent.suggest_in_result = bool(prompt and args.suggestions)
     except MissingConfig as exc:
-        print(ui.error(str(exc)), file=sys.stderr)
-        return 2
+        return fail_before_run(str(exc), args.output_format if prompt else "text")
     install_exit_logging(agent.session_log)
     if args.goal:
         #  --goal 与会话里的 /goal 同义：一次性模式没有机会敲斜杠命令

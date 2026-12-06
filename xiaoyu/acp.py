@@ -160,6 +160,8 @@ sink，不经协议层，所以不需要任何自定义扩展方法；可选能�
 from __future__ import annotations
 
 import base64
+import urllib.parse
+import urllib.request
 import contextlib
 import inspect
 import json
@@ -574,6 +576,24 @@ def match_command(text: str) -> tuple[AcpCommand, str] | None:
     return None
 
 
+def _local_form(uri: str) -> str:
+    """给模型看的地址：`file://` 还原成本机路径，其余原样。
+
+    client 发来的是百分号编码的 URI（空格是 %20，中文是一串 %E6…）。原样给
+    模型的话，它得自己解码才能拿去读文件，解错一个字节就是"文件不存在"。
+    """
+    try:
+        parsed = urllib.parse.urlsplit(uri)
+    except ValueError:
+        return uri
+    if parsed.scheme.lower() != "file" or parsed.netloc not in ("", "localhost"):
+        return uri
+    try:
+        return urllib.request.url2pathname(parsed.path) or uri
+    except (ValueError, OSError):
+        return uri
+
+
 def prompt_content(blocks: Any) -> str | list[dict[str, Any]]:
     """session/prompt 的 ContentBlock 数组 → agent.send 的输入。
 
@@ -594,14 +614,37 @@ def prompt_content(blocks: Any) -> str | list[dict[str, Any]]:
         if kind == "text":
             texts.append(str(block.get("text", "") or ""))
         elif kind == "resource_link":
-            uri = str(block.get("uri", "") or "")
+            uri = _local_form(str(block.get("uri", "") or ""))
             name = str(block.get("name", "") or "") or uri
             texts.append(f"[附件] {name}（{uri}）")
         elif kind == "resource":
             resource = block.get("resource") or {}
-            if isinstance(resource, dict) and isinstance(resource.get("text"), str):
-                uri = str(resource.get("uri", "") or "")
+            if not isinstance(resource, dict):
+                continue
+            uri = _local_form(str(resource.get("uri", "") or ""))
+            if isinstance(resource.get("text"), str):
                 texts.append(f'<context uri="{uri}">\n{resource["text"]}\n</context>')
+            elif isinstance(resource.get("blob"), str):
+                #  二进制内嵌资源：是图就当图收，别的读不了也要留一句话——
+                #  用户以为附件发过去了，模型却毫不知情，比明说"没收到"糟得多
+                label = uri or "内嵌附件"
+                try:
+                    data = base64.b64decode(resource["blob"], validate=True)
+                except (ValueError, TypeError):
+                    texts.append(f"[附件未能接收：{label} 的数据不是有效的 base64]")
+                    continue
+                if media.sniff_mime(data):
+                    ref, problem = media.accept(data, "随消息附上的图片")
+                    if ref:
+                        images.append(media.image_part(ref))
+                    else:
+                        texts.append(f"[图片未能接收：{problem}]")
+                else:
+                    kind_note = str(resource.get("mimeType", "") or "二进制内容")
+                    texts.append(
+                        f"[附件未能读取：{label}（{kind_note}）是二进制内容，没有随消息送达；"
+                        "需要它的话请用户给出文件路径]"
+                    )
         elif kind == "image":
             try:
                 data = base64.b64decode(str(block.get("data", "") or ""), validate=True)

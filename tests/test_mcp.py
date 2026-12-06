@@ -2475,6 +2475,57 @@ class BlockedSpecTest(unittest.TestCase):
         self.assertIn("安全规则", str(ctx.exception))
 
 
+class InterruptedStartTest(unittest.TestCase):
+    """握手到一半被 Ctrl-C：不能记成"已启动且没出错"。"""
+
+    def make(self) -> "mcp.McpServer":
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        spec = mcp.ServerSpec(name="slow", command=sys.executable, args=["-c", "pass"])
+        return mcp.McpServer(spec, log_path=Path(tmp.name) / "log")
+
+    def test_interrupt_is_remembered_as_a_failed_start(self):
+        server = self.make()
+        closed: list[bool] = []
+
+        def interrupted() -> None:
+            raise KeyboardInterrupt
+
+        server._start_locked = interrupted  # type: ignore[method-assign]
+        server.close = lambda: closed.append(True)  # type: ignore[method-assign]
+        with self.assertRaises(KeyboardInterrupt):
+            server.ensure_started()
+        self.assertEqual(closed, [True], "半截起来的进程要收掉")
+        self.assertIn("被打断", server.start_error or "")
+        #  之后的调用立刻报错，而不是带着一份空的工具清单继续走
+        with self.assertRaises(mcp.McpError) as ctx:
+            server.ensure_started()
+        self.assertIn("被打断", str(ctx.exception))
+
+    def test_successful_start_is_marked_started(self):
+        server = self.make()
+        server._start_locked = lambda: None  # type: ignore[method-assign]
+        server._count_live = lambda _flag: None  # type: ignore[method-assign]
+        server.ensure_started()
+        self.assertTrue(server.started)
+        self.assertFalse(server.start_error)
+
+
+class EnumTypeTest(unittest.TestCase):
+    def test_bare_enum_gets_the_type_its_values_share(self):
+        out = mcp._normalize_schema({"type": "object", "properties": {
+            "mode": {"enum": ["a", "b"]}, "level": {"enum": [1, 2]},
+            "flag": {"enum": [True, False]}, "mixed": {"enum": ["a", 1]},
+            "typed": {"type": "string", "enum": ["x"]},
+        }})
+        props = out["properties"]
+        self.assertEqual(props["mode"]["type"], "string")
+        self.assertEqual(props["level"]["type"], "integer")
+        self.assertEqual(props["flag"]["type"], "boolean")
+        self.assertNotIn("type", props["mixed"])
+        self.assertEqual(props["typed"]["type"], "string")
+
+
 class WaitReadyTest(unittest.TestCase):
     def test_wait_ready_returns_quickly_when_all_failed(self):
         spec = mcp.ServerSpec(name="ghost", command="xiaoyu-不存在的命令-xyz")

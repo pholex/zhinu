@@ -134,6 +134,7 @@ ALL_KINDS = ("rate_limit", "transient", "context_overflow", "quota", "auth", "fa
 _CONTENT_CODES = frozenset({
     "content_filter", "content_policy_violation", "responsibleaipolicyviolation",
     "data_inspection_failed", "new_sensitive",
+    "cyber_policy", "sensitive_words_detected",
 })
 _CONTENT_CODE_TEXT = re.compile(
     r"(?<![\w])(?:" + "|".join(sorted(_CONTENT_CODES)) + r")(?![\w])"
@@ -771,6 +772,11 @@ def told_not_to_retry(exc: BaseException) -> bool:
     等一等就能好的。"""
     headers = _headers(exc)
     if headers is None:
+        return False
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and status < 400:
+        #  流内的错误事件挂着的是那次**已经成功**的响应（200）：它的头说的是
+        #  握手那一刻的事，管不到之后流里才出的错。只有失败响应上的才算数
         return False
     try:
         value = headers.get("x-should-retry")

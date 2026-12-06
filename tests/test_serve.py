@@ -994,3 +994,25 @@ class TestOpenApi(ServeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnhandledErrorTest(ServeCase):
+    def test_unhandled_exception_is_still_json_and_hides_the_message(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from xiaoyu import serve
+
+        client = self.start("")
+        quiet = TestClient(client.app, base_url="http://127.0.0.1:8420", raise_server_exceptions=False)
+        quiet.headers.update(dict(client.headers))
+        session_id = client.post("/session", json={}).json()["session_id"]
+        from unittest import mock
+
+        with mock.patch.object(serve._Session, "since", side_effect=RuntimeError("内部细节 /secret/path")):
+            response = quiet.get(f"/session/{session_id}/events")
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.headers["content-type"].startswith("application/json"))
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "internal_error")
+        self.assertIn("RuntimeError", detail["message"])
+        self.assertNotIn("secret", response.text)
