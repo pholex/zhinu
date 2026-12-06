@@ -50,6 +50,17 @@ class MemoryTokenStore:
             self._tokens = None
 
 
+class _Unreachable(OAuthError):
+    """The authorization server could not answer (transport error, 429, 5xx).
+
+    Nothing was decided about the credentials, so they are kept.
+    """
+
+
+#  Seconds to wait before asking an unreachable token endpoint again.
+_REFRESH_COOLDOWN = 10.0
+
+
 def _url(value: str) -> None:
     parsed = urlsplit(value)
     if (parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost"))) or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
@@ -60,8 +71,11 @@ class OAuthClient:
     """Public registered client; authorization callback returns the full redirect URL.
 
     Token stores belong to this exact client/resource/scope configuration and
-    must bound their own I/O. HTTP redirects are rejected. A refresh failure
-    invalidates local credentials and requires explicit reauthorization.
+    must bound their own I/O. HTTP redirects are rejected. A refresh the
+    authorization server rejects invalidates local credentials and requires
+    explicit reauthorization. A refresh it could not answer (transport error,
+    429, 5xx) keeps them: the access token is used until it actually expires
+    and the refresh is tried again later.
     """
     def __init__(self, *, resource: str, client_id: str, authorization_endpoint: str,
                  token_endpoint: str, redirect_uri: str, scope: str = "",
@@ -82,15 +96,23 @@ class OAuthClient:
         self.timeout = timeout
         self._lock = threading.Lock()
         self._invalid = False
+        self._refresh_after = 0.0
 
     def _post(self, url: str, data: dict[str, str]) -> dict[str, Any]:
         import httpx2
         try:
             with httpx2.Client(timeout=self.timeout, trust_env=False, follow_redirects=False) as client:
                 response = client.post(url, data=data)
-                if response.status_code != 200:
-                    raise OAuthError("OAuth endpoint rejected request")
-                return response.json() if response.content else {}
+        except httpx2.TransportError as exc:
+            raise _Unreachable("OAuth endpoint unreachable") from exc
+        except Exception as exc:
+            raise OAuthError("OAuth exchange failed") from exc
+        if response.status_code == 429 or response.status_code >= 500:
+            raise _Unreachable("OAuth endpoint unavailable")
+        if response.status_code != 200:
+            raise OAuthError("OAuth endpoint rejected request")
+        try:
+            return response.json() if response.content else {}
         except Exception as exc:
             raise OAuthError("OAuth exchange failed") from exc
 
@@ -160,14 +182,33 @@ class OAuthClient:
                 if tokens.expires_at and tokens.expires_at <= time.time() + 30:
                     if not tokens.refresh_token:
                         raise OAuthError("OAuth token expired")
-                    tokens = self._save(self._post(self.token_endpoint, dict(grant_type="refresh_token",
-                        refresh_token=tokens.refresh_token, client_id=self.client_id, resource=self.resource)), tokens)
+                    tokens = self._refresh(tokens)
                 if not set(tokens.scope.split()) <= set(self.scope.split()):
                     raise OAuthError("Stored OAuth scope differs")
                 return "Bearer " + tokens.access_token
+            except _Unreachable as exc:
+                raise OAuthError("OAuth authorization temporarily unavailable") from exc
             except Exception as exc:
                 self._invalidate()
                 raise OAuthError("OAuth authorization unavailable") from exc
+
+    def _refresh(self, tokens: OAuthTokens) -> OAuthTokens:
+        """Refresh ahead of expiry. If the server cannot answer, the current
+        access token is returned while it is still valid; once it has expired
+        the failure is reported, with the credentials kept for the next try."""
+        now = time.time()
+        if now >= self._refresh_after:
+            try:
+                return self._save(self._post(self.token_endpoint, dict(grant_type="refresh_token",
+                    refresh_token=tokens.refresh_token, client_id=self.client_id, resource=self.resource)), tokens)
+            except _Unreachable:
+                self._refresh_after = time.time() + _REFRESH_COOLDOWN
+                if tokens.expires_at <= time.time():
+                    raise
+                return tokens
+        if tokens.expires_at <= now:
+            raise _Unreachable("OAuth endpoint unavailable")
+        return tokens
 
     def revoke(self) -> None:
         """Invalidate locally even if the authorization server rejects revocation."""
