@@ -315,6 +315,10 @@ def _trim_partial_utf8(data: bytes) -> bytes:
 
 #  等前台命令时多久看一次"有没有人叫停"
 _STOP_POLL_SECONDS = 0.2
+#  命令退出后，再等多久让管道读完。正常情况几毫秒就到 EOF；到不了说明有子进程
+#  还握着它（后台起的服务、没等的进程替换）。留两秒是给 `> >(tee log)` 这类
+#  shell 不等的写端收尾
+_HELD_PIPE_GRACE = 2.0
 
 
 #  杀掉之后等它退出的上限（秒）。kill_tree 返回时整组已收到 SIGKILL（或已自行
@@ -346,9 +350,11 @@ def _wait_bounded(
 ) -> bool:
     """等进程退出、两路管道读完，不超过 deadline；超时返回 False。
 
-    先等进程再等管道：进程退出了而孙进程还握着管道（`sleep 30 &`）时，管道的
-    EOF 迟迟不来——这同样算超时，交给调用方整树杀掉，与 communicate(timeout)
-    的语义一致。
+    先等进程再等管道。进程退出了而它留下的子进程还握着管道（`sleep 30 &`）时，
+    管道的 EOF 迟迟不来：命令本身已经有结果了，不为这个等到超时——再给
+    _HELD_PIPE_GRACE 秒读完残余输出就返回 True，调用方看 pipe.thread 还活着
+    就知道管道被人占着（见 _bash）。等到超时再报"命令超时"是把一条已经成功的
+    命令说成失败，还白等两分钟。
 
     给了 stop_requested 就切成小片等，每片问一次；有人叫停就抛 Interrupted
     （调用方的收尾分支负责整树杀）。宿主的 interrupt() 不是信号，不会自己
@@ -385,6 +391,8 @@ def _wait_bounded(
 
     if not step(process_exited):
         return False
+    hard_deadline = deadline
+    deadline = min(deadline, time.monotonic() + _HELD_PIPE_GRACE)
     for pipe in pipes:
 
         def pipe_drained(seconds: float, pipe: _BoundedPipe = pipe) -> bool:
@@ -392,7 +400,8 @@ def _wait_bounded(
             return not pipe.thread.is_alive()
 
         if not step(pipe_drained):
-            return False
+            #  总时限先到的才是超时；宽限先到的是"管道被留下的子进程占着"
+            return time.monotonic() < hard_deadline
     return True
 
 
@@ -434,6 +443,24 @@ def _partial_chunks(stdout: bytes | str | None, stderr: bytes | str | None) -> s
     if err := _decode_output(stderr).strip():
         chunks.append(f"stderr:\n{err}")
     return "\n".join(chunks)
+
+
+def _attach_interrupted_output(exc: BaseException, pipes: list[_BoundedPipe]) -> None:
+    """命令被打断时，把打断前已经产生的输出挂到异常上，由内核写进这次调用的结果。
+
+    用户多半正是看到了输出才按的打断（测试已经红了、日志已经报错）。不带回去的话，
+    下一轮模型只知道"被中断了"，要么重跑一遍，要么凭空猜跑到了哪儿。
+    进程树此刻已杀，管道很快到 EOF；只等一小会儿，等不到就用已经读到的。
+    """
+    def build() -> str:
+        for pipe in pipes:
+            pipe.thread.join(0.5)
+        partial = _partial_chunks(pipes[0].value(), pipes[1].value())
+        if not partial:
+            return ""
+        return f"命令被打断，已终止整个进程树。以下是打断前已产生的输出：\n{partial}"
+
+    attach_partial(exc, build)
 
 
 class _Undecodable(Exception):
@@ -3568,14 +3595,22 @@ class Toolbox:
             extra = {"service": service} if service is not None else {}
             if not _wait_bounded(proc, pipes, started + limit, self.stop_requested, **extra):
                 raise subprocess.TimeoutExpired(argv, limit)
+            held = any(pipe.thread.is_alive() for pipe in pipes)
+            if held:
+                #  命令已经退出，它留下的子进程还占着输出管道。收掉它们：不收就成了
+                #  没人跟踪的遗孤，而且读线程会一直挂着。杀完管道随之关闭，再收一次残余
+                _kill_tree(proc)
+                for pipe in pipes:
+                    pipe.thread.join(1.0)
             stdout_raw, stderr_raw = pipes[0].value(), pipes[1].value()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
             #  Ctrl-C 的 SIGINT 只到前台进程组（我们自己）；子进程在独立会话里
             #  收不到，不杀就成遗孤继续跑、还握着管道。中断语义必须是
             #  "真的停掉这条命令"，杀完再上抛给前端打中断提示。
             #  先 SIGTERM 给命令一个清理的机会；宽限期内再按一次 Ctrl-C 即刻强杀
             _kill_tree(proc, grace=_TERM_GRACE_SECONDS)
             _reap(proc)
+            _attach_interrupted_output(exc, pipes)
             raise
         except subprocess.TimeoutExpired:
             #  宽限期内宿主叫停就不再等：直接强杀
@@ -3601,11 +3636,12 @@ class Toolbox:
                 f"exit_status: 124 (timeout)\n{partial or '(无输出)'}"
             )
             return output + _interactive_auth_hint(partial)
-        except Interrupted:
+        except Interrupted as exc:
             #  宿主的 interrupt()：与 Ctrl-C 同一个待遇。打断标志此刻已经立着，
             #  再催一次也看不出区别，所以这条路的宽限不可再打断——有界一秒
             _kill_tree(proc, grace=_TERM_GRACE_SECONDS)
             _reap(proc)
+            _attach_interrupted_output(exc, pipes)
             raise
         except BaseException:
             #  其余一切非正常退出：SIGTERM 被 session_log 转成的 SystemExit、
@@ -3627,6 +3663,11 @@ class Toolbox:
             chunks.append("(无输出)")
         #  超时杀掉的已在上面带着 exit 124 提前返回，这里的信号只可能来自外部
         output = "\n".join(chunks) + _signal_exit_hint(proc.returncode)
+        if held:
+            output += (
+                "\n[命令本身已结束，但它启动的子进程还占着输出管道；这些子进程已被终止。"
+                "要让进程留在后台继续跑，请用 run_in_background]"
+            )
         if escalation:
             #  升权执行的结果打标：用户和模型都要看得出"这次是升权跑的"
             output = f"[沙箱：本次调用已按 {escalation} 升权执行，仅本次生效]\n" + output

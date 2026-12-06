@@ -1080,6 +1080,54 @@ class TestBashAndSafety(ToolboxTestCase):
         self.assertTrue(_wait_dead(pid), f"孙进程 {pid} 在超时终止后仍然活着")
 
     @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_finished_command_is_not_reported_as_a_timeout(self) -> None:
+        """命令已经退出、留下的子进程握着管道：按命令自己的结果报，不等到超时。"""
+        import time as time_module
+
+        self._without_sandbox()
+        started = time_module.monotonic()
+        result = self.box.run("bash", {"command": "sleep 60 & echo pid=$!", "timeout": 30})
+        elapsed = time_module.monotonic() - started
+        match = re.search(r"pid=(\d+)", result)
+        self.assertIsNotNone(match, result)
+        pid = int(match.group(1))
+        self.addCleanup(_force_kill, pid)
+        self.assertLess(elapsed, 10, f"等了 {elapsed:.0f}s，仍在等被占着的管道")
+        self.assertTrue(result.startswith("exit_status: 0"), result)
+        self.assertNotIn("超时", result)
+        self.assertIn("run_in_background", result)
+        self.assertTrue(_wait_dead(pid), f"留下的子进程 {pid} 没有被收掉")
+
+    def test_ordinary_command_carries_no_held_pipe_note(self) -> None:
+        result = self.box.run("bash", {"command": "echo hi"})
+        self.assertNotIn("占着输出管道", result)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_interrupted_command_keeps_the_output_it_had_produced(self) -> None:
+        """打断前已经打出来的内容挂在异常上带回去，不随打断一起丢掉。"""
+        from xiaoyu import errors as errors_module
+
+        marker = self.root / "started"
+        box = Toolbox(self.config)
+        box.stop_requested = marker.exists
+        with self.assertRaises(errors_module.Interrupted) as caught:
+            box.run("bash", {"command": "echo first-line; echo oops >&2; touch started; sleep 30"})
+        partial = getattr(caught.exception, errors_module.PARTIAL_OUTPUT, "")
+        self.assertIn("命令被打断", partial)
+        self.assertIn("first-line", partial)
+        self.assertIn("oops", partial)
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
+    def test_interrupt_before_any_output_attaches_nothing(self) -> None:
+        from xiaoyu import errors as errors_module
+
+        box = Toolbox(self.config)
+        box.stop_requested = lambda: True
+        with self.assertRaises(errors_module.Interrupted) as caught:
+            box.run("bash", {"command": "sleep 30"})
+        self.assertFalse(getattr(caught.exception, errors_module.PARTIAL_OUTPUT, ""))
+
+    @unittest.skipIf(os.name == "nt", "POSIX 专属：进程组语义")
     def test_kill_tree_ignores_stale_pid_without_group_record(self) -> None:
         """没登记过进程组的已收割进程：不许拿它的旧 pid 去现查进程组。
 
