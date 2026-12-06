@@ -6268,6 +6268,17 @@ class Agent:
                 {"tool": name, "args": args, "ok": False, "output": "DENIED_BY_RULE"}
             )
             self.emit(ToolDenied(name, by="rule", tool_call_id=call.get("id", "")))
+            if deny_rule is not None and self.permissions.unverified(deny_rule, name, args):
+                #  不是字面命中，而是核对不了：给模型一条走得通的路（写成字面量），
+                #  否则它只会换一种同样核对不了的写法再试
+                return self._tool_message(
+                    call,
+                    f"ERROR: 用户配置了 deny 权限规则「{deny_rule}」，而这条命令里的命令名"
+                    "（或规则点名的那个词）要到运行时才拼得出来（变量、命令替换、花括号展开、"
+                    "通配、xargs 拼接），无法核对它是不是被禁的命令，已拦截"
+                    "（deny 规则在任何模式下都生效，包括 --yolo）。"
+                    "把命令名直接写成字面量再执行；如果要跑的正是被禁的命令，换个做法。",
+                )
             return self._tool_message(
                 call,
                 f"ERROR: 这次调用命中了用户配置的 deny 权限规则「{deny_rule}」，已拦截"

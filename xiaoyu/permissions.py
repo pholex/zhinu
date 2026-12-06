@@ -41,6 +41,12 @@ _SEGMENT_SPLIT = re.compile(r"(?:\|\||&&|;|\||&|\n)+")
 #  命令替换能把任意命令藏进"看起来被允许"的前缀里（git commit -m "$(...)"），
 #  重定向能借允许的命令写任意文件（echo x > ~/.zshrc）。
 _ALLOW_UNSAFE_MARKERS = ("$(", "`", ">")
+#  回退路径（Windows 的 PowerShell、缺语法树时）额外认的：引号之外的圆括号与花括号。
+#  PowerShell 里 `git log (Remove-Item …)` 的括号是子表达式，先于外层命令求值；
+#  `@(…)`、`{…}` 脚本块同理——前缀规则只看得见开头的 `git log`。
+#  引号里的不算：单引号是字面量，双引号里只有 `$(` 会求值（上面已拦）。
+_GROUPING_MARKERS = ("(", "{")
+_QUOTED_SPAN = re.compile(r"'[^']*'|\"(?:[^\"`\\]|[`\\].)*\"")
 
 #  「绝不允许被 allow 的 bash 规则」探针：
 #  一条持久 allow 规则若能放行其中任意一条，就等于永久废掉整套权限系统——
@@ -606,6 +612,17 @@ def _bash_prefix_spec(command: str, *, strict: bool) -> str | None:
     return " ".join(literal) + suffix
 
 
+def _text_arguments(args: dict) -> list[str]:
+    """调用参数里的字符串值（含字符串列表里的每一项），给没有路径参数的工具配模式用。"""
+    found: list[str] = []
+    for value in args.values():
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, (list, tuple)):
+            found.extend(item for item in value if isinstance(item, str))
+    return found
+
+
 @dataclass(frozen=True)
 class Rule:
     behavior: str  # "allow" | "deny" | "ask"
@@ -810,7 +827,12 @@ class Permissions:
         """对全量规则集执行 #test 断言，返回失败描述列表。"""
         failures: list[str] = []
         for test in tests:
-            args = {"command": test.argument} if test.tool == "bash" else {"path": test.argument}
+            if test.tool == "bash":
+                args = {"command": test.argument}
+            elif "://" in test.argument:
+                args = {"url": test.argument}
+            else:
+                args = {"path": test.argument}
             actual = self.decide(test.tool, args)
             if actual != test.expected:
                 failures.append(
@@ -901,12 +923,36 @@ class Permissions:
             #  `"curl" …`、`FOO=1 curl …`、`bash -c 'curl …'` 跑的都是同一个 curl。
             #  两种写法都配——归一过命令名的，和保留原样 argv[0] 的（规则本身
             #  可能就写了路径）
-            return command_check.any_layer(
-                command,
-                lambda base, argv: fnmatch.fnmatch(" ".join([base, *argv[1:]]), spec)
-                or fnmatch.fnmatch(" ".join(argv), spec),
-            )
-        return self._match_path(rule.spec, args.get("path"))
+            #  末尾补一个空格再配一次：`curl *` 写的是"任何 curl"，不带参数的 `curl`、
+            #  参数要等 xargs 运行时才接上的 `… | xargs curl` 都在它的本意之内
+            def literal(base: str, argv: list[str]) -> bool:
+                return any(
+                    fnmatch.fnmatch(text, spec) or fnmatch.fnmatch(text + " ", spec)
+                    for text in (" ".join([base, *argv[1:]]), " ".join(argv))
+                )
+
+            if command_check.any_layer(command, literal):
+                return True
+            #  命令名（或规则点名的那个词）是运行时才拼出来的：字面上核对不了，
+            #  不能当作没命中——否则 `c=curl; $c …` 就是 deny 规则的通用绕法
+            return command_check.unverifiable(command, spec)
+        if "path" in args:
+            #  deny / ask 不分大小写：macOS、Windows、WSL 挂的盘上 `~/.SSH/id_rsa`
+            #  打开的就是 `~/.ssh/id_rsa`。分大小写的盘上只是多拦一点，方向保守
+            return self._match_path(rule.spec, args.get("path"), fold=True)
+        #  没有路径参数的工具（web_fetch 的 url、web_search 的 query、MCP 工具的
+        #  各种字段）：模式对任一字符串参数配得上就算命中。不这样的话写给它们的
+        #  带模式规则永远不命中，用户却以为护栏在
+        spec = rule.spec.casefold()
+        return any(fnmatch.fnmatchcase(text.casefold(), spec) for text in _text_arguments(args))
+
+    def unverified(self, rule: Rule, name: str, args: dict) -> bool:
+        """这次 deny / ask 是因为命令核对不了（而非字面命中）：给拒因文案用，
+        好告诉模型"把命令名写成字面量"而不是让它瞎猜换写法。"""
+        name, args = call_identity(name, args)
+        if name != "bash" or rule.tool != "bash" or not rule.spec:
+            return False
+        return command_check.unverifiable(str(args.get("command", "")), rule.spec)
 
     def _allowed(self, name: str, args: dict) -> bool:
         rules = [r for r in self.rules if r.behavior == "allow" and r.tool == name]
@@ -915,6 +961,10 @@ class Permissions:
         if any(rule.spec is None for rule in rules):
             return True
         if name != "bash":
+            if "path" not in args and isinstance(args.get("url"), str):
+                #  按地址放行（allow web_fetch(https://docs.python.org/*)）：只认 url
+                #  这一个参数、区分大小写——allow 宁窄勿宽
+                return any(fnmatch.fnmatchcase(args["url"], rule.spec) for rule in rules)
             return any(self._match_path(rule.spec, args.get("path")) for rule in rules)
 
         #  会放行任意代码执行入口的模式（nice * / python * …）不参与放行：文件加载与
@@ -955,6 +1005,9 @@ class Permissions:
         #  $(…) 能把任意命令藏进允许的前缀里，> 能借允许的命令写任意文件
         if any(marker in command for marker in _ALLOW_UNSAFE_MARKERS):
             return False
+        bare = _QUOTED_SPAN.sub("", command)
+        if any(marker in bare for marker in _GROUPING_MARKERS):
+            return False
         segments = [part.strip() for part in _SEGMENT_SPLIT.split(command) if part.strip()]
         if not segments:
             return False
@@ -965,7 +1018,7 @@ class Permissions:
                 return False
         return True
 
-    def _match_path(self, spec: str, path: object) -> bool:
+    def _match_path(self, spec: str, path: object, fold: bool = False) -> bool:
         if not isinstance(path, str) or not path:
             return False
         if spec.startswith("~"):
@@ -981,6 +1034,8 @@ class Permissions:
             shown = resolved.relative_to(self.workspace).as_posix()
         else:
             shown = resolved.as_posix()
+        if fold:
+            return fnmatch.fnmatchcase(shown.casefold(), spec.casefold())
         return fnmatch.fnmatch(shown, spec)
 
     # ---------- 变更 ----------

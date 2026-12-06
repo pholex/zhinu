@@ -57,6 +57,88 @@ class ParseRuleTest(unittest.TestCase):
             self.assertEqual(rule_lint(parse_rule(rule)), "", rule)
 
 
+class RuleEvasionTest(unittest.TestCase):
+    """写了 deny / ask 却拦不住的几类写法：每一类都曾是一条现成的绕法。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.workspace = Path(self.tmp.name).resolve()
+
+    def perms(self, *rules: str) -> Permissions:
+        return Permissions(self.workspace, [parse_rule(rule) for rule in rules])
+
+    def test_command_name_built_at_runtime_cannot_slip_past_deny(self):
+        perms = self.perms("deny bash(curl *)")
+        for command in (
+            "c=curl; $c x.com", "${X:-curl} x.com", "$(printf curl) x.com", "`echo curl` x.com",
+            "{curl,x.com}", "/usr/bin/cur? x.com", "echo x.com | xargs curl",
+            "echo 'curl x.com' | xargs -I% sh -c %", "curl",
+            "case a in a) curl x.com;; esac", "f(){ curl x.com; }; f", "curl<input",
+        ):
+            decision, rule = perms.explain("bash", {"command": command})
+            self.assertEqual(decision, "deny", command)
+            self.assertEqual(str(rule), "deny bash(curl *)")
+
+    def test_unverified_tells_literal_hits_from_unverifiable_ones(self):
+        perms = self.perms("deny bash(curl *)")
+        rule = perms.rules[0]
+        self.assertTrue(perms.unverified(rule, "bash", {"command": "c=curl; $c x.com"}))
+        self.assertFalse(perms.unverified(rule, "bash", {"command": "curl x.com"}))
+
+    def test_runtime_built_words_only_matter_where_the_rule_names_them(self):
+        perms = self.perms("deny bash(git push*)")
+        self.assertEqual(perms.decide("bash", {"command": "v=push; git $v origin"}), "deny")
+        for command in ('git commit -m "$(cat msg)"', "echo $HOME", 'cd "$DIR" && ls',
+                        '"$HOME/bin/tool" x', "cat > x.sh <<'EOF'\n$CC -o a\nEOF"):
+            self.assertEqual(perms.decide("bash", {"command": command}), "ask", command)
+
+    def test_ask_rules_treat_unverifiable_commands_the_same_way(self):
+        decision, rule = self.perms("ask bash(git push*)").explain(
+            "bash", {"command": "c=git; $c push"})
+        self.assertEqual((decision, str(rule)), ("ask", "ask bash(git push*)"))
+
+    def test_no_bash_pattern_rule_means_runtime_built_names_are_left_alone(self):
+        self.assertEqual(self.perms("deny write_file").decide("bash", {"command": "$c x"}), "ask")
+
+    def test_path_deny_ignores_case(self):
+        perms = self.perms("deny read_file(~/.ssh/*)", "deny write_file(secrets/*)")
+        home = Path.home()
+        self.assertEqual(perms.decide("read_file", {"path": str(home / ".SSH" / "id_rsa")}), "deny")
+        self.assertEqual(perms.decide("write_file", {"path": "SECRETS/x"}), "deny")
+
+    def test_path_allow_stays_case_sensitive(self):
+        perms = self.perms("allow write_file(docs/*)")
+        self.assertEqual(perms.decide("write_file", {"path": "docs/a.md"}), "allow")
+        if os.name != "nt":
+            self.assertEqual(perms.decide("write_file", {"path": "DOCS/a.md"}), "ask")
+
+    def test_pattern_rules_reach_tools_without_a_path(self):
+        perms = self.perms("deny web_fetch(*evil.example*)", "deny mcp__gh__create_issue(*secret*)",
+                           "allow web_fetch(https://docs.example/*)")
+        self.assertEqual(perms.decide("web_fetch", {"url": "https://EVIL.example/a"}), "deny")
+        self.assertEqual(perms.decide("web_fetch", {"url": "https://docs.example/a"}), "allow")
+        self.assertEqual(perms.decide("web_fetch", {"url": "https://other.example/"}), "ask")
+        self.assertEqual(
+            perms.decide("mcp__gh__create_issue", {"title": "t", "labels": ["a", "top-secret"]}), "deny")
+        self.assertEqual(perms.decide("mcp__gh__create_issue", {"title": "t"}), "ask")
+
+    def test_self_test_lines_can_name_a_url(self):
+        perms = self.perms("deny web_fetch(*evil.example*)")
+        test = perm_mod.RuleTest("deny", "web_fetch", "https://evil.example/x", "rules:1")
+        self.assertEqual(perms.run_self_tests([test]), [])
+
+    def test_fallback_path_refuses_grouping_outside_quotes(self):
+        perms = self.perms("allow bash(git log*)", "allow bash(git commit*)")
+        with mock.patch.object(perm_mod.os, "name", "nt"):
+            for command in ("git log (Remove-Item -Recurse -Force C:/work)",
+                            "git log @(Remove-Item x)", "git log {Remove-Item x}"):
+                self.assertEqual(perms.decide("bash", {"command": command}), "ask", command)
+            for command in ("git log -1", "git commit -m 'fix (scope): x'",
+                            'git commit -m "fix (scope): x"'):
+                self.assertEqual(perms.decide("bash", {"command": command}), "allow", command)
+
+
 class DecideTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
