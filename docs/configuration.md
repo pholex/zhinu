@@ -96,6 +96,8 @@ XIAOYU_API_KEY=<key>
 | `XIAOYU_VISION_MODELS` | — | 网关后面挂的视觉模型点名（`*` = 一律放行） |
 | `XIAOYU_SIGNATURE_MODELS` | — | 网关后面挂的签名型号点名（Gemini 系，工具重放需带回 thought_signature；`*` = 一律） |
 | `XIAOYU_VISION_FALLBACK` | —（不代读） | 代读模型：当前模型看不了图时，把图先交给它换成一段文字（见下方"图片代读"） |
+| `XIAOYU_SERVE_TOKEN` | — | `xiaoyu serve` 的 Bearer token，等价 `--token`；绑非回环地址时必填（见 [HTTP API](http-api.md)） |
+| `XIAOYU_EVAL_MODELS` | — | 模型对比评测（`xiaoyu.evals`）的候选模型与单价清单路径；不设时找包目录下的 `models.local.json`，再退到随包的示例 |
 | `XIAOYU_ENV_FILE` | — | 指定 `.env` 路径，等价 `--env-file` |
 | `XIAOYU_TERM_SESSION` | — | 终端集成的会话 id，由 `eval "$(xiaoyu term init <shell>)"` 导出（随机 `term-<8 位>`，或 `--name` 指定的 `term-<名字>`）；`@x` / `xiaoyu term run` 按它续写会话、`xiaoyu term log|info` 按它找 pending 文件。配套的 `XIAOYU_TERM_PENDING` 是钩子追加命令的文件路径，同样由脚本导出，不必手设。见[终端集成](terminal-integration.md) |
 
@@ -140,9 +142,11 @@ XIAOYU_API_KEY=<key>
 | `XIAOYU_ENABLE_PLUGINS` | entry point 组 `xiaoyu.tools` 的第三方工具**包**（代码级；和 `xiaoyu plugin` 装的**内容包**不是一回事，见下） |
 | `XIAOYU_ENABLE_MCP` | MCP server 挂载 |
 | `XIAOYU_MCP_OSV` / `_WATCHDOG` / `_CACHE` / `_RECONNECT` | MCP 的恶意包预检 / 孤儿进程回收 / schema 缓存 / 断线自动重连 |
+| `XIAOYU_OSV_ENDPOINT` | 恶意包预检查询的漏洞库接口地址，默认 `https://api.osv.dev/v1/query`；出不了公网时指向内网镜像（这一项填地址，不是开关） |
 | `XIAOYU_MCP_TRUST_CHANGES` | **默认关**，`1` = 开：所有 MCP server 的工具描述/schema 变更自动接受、不再隔离等 `/mcp approve`（逐 server 版是声明里的 `trustToolChanges`；见[安全](security.md)） |
 | `XIAOYU_MCP_TOOL_SEARCH` | MCP 工具检索模式（默认开：工具不进 schema，`search_tool` 检索 + `use_tool` 调用；`0` = 回到全量注册） |
 | `XIAOYU_GATEWAY_CACHE_CONTROL` | 网关下型号名含 `claude` / `anthropic` 的后端：chat 载荷自动打 Anthropic 缓存断点（默认开，见上方"网关"）；`0` = 关 |
+| `XIAOYU_GATEWAY_CACHE_BYPASS` | 网关返回空补全后重发时，要不要带「跳过响应缓存读取」的请求字段。不设 = 自动判断（本机端点、主机名与内置直连厂商相同的地址不带，其余带；被网关以 400 / 422 拒收后本会话自动停带）；`1` = 一律带，`0` = 一律不带 |
 | `XIAOYU_UPDATE_CHECK` | 新版本提示（默认开）：交互式启动时每 24 小时至多查一次 PyPI，有新版在横幅后提一行；`-p`、`--wire`、serve、ACP、嵌入宿主不查。请求只带版本号，没有身份标识；同一个新版本每 24 小时至多提一次。`0` = 关 |
 | `XIAOYU_FOLDER_TRUST` | 工作区信任门（默认开，见[安全](security.md)；只认真实环境变量与用户级 `.env`） |
 | `XIAOYU_BATCH_READ_GUARD` | 同一模型响应里的读取不能为本批写入提供新的已读凭据（默认开）；`0` 关闭批次限制，先读与文件版本检查仍保留 |
