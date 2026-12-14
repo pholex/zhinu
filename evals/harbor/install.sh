@@ -2,7 +2,7 @@
 # 在任务容器里装小羽（以 root 运行）。用法：install.sh <wheel 路径> [extras 如 "[bedrock]"]
 #
 # 顺序：已有 uv → 用它；没有就 curl/wget 装一个到 /installed-agent 下；
-# 两样都没有再退回系统 python3（要 >= 3.11 且带 venv + pip）。uv 路线下
+# 两样都没有再退回系统 python3（要 >= 3.12 且带 venv + pip）。uv 路线下
 # 系统解释器够新就直接复用，不够就由 uv 下载一份——任务镜像里 Python 版本
 # 五花八门，这是唯一不用逐镜像适配的办法。
 set -eu
@@ -10,7 +10,7 @@ set -eu
 WHEEL="$1"
 EXTRAS="${2:-}"
 ROOT=/installed-agent
-PYSPEC="${XIAOYU_HARBOR_PYTHON:->=3.11,<3.15}"
+PYSPEC="${XIAOYU_HARBOR_PYTHON:->=3.12,<3.15}"
 
 export UV_INSTALL_DIR="$ROOT/uv-bin"
 export UV_PYTHON_INSTALL_DIR="$ROOT/python"
@@ -59,7 +59,7 @@ if ! install_with_uv; then
     echo "uv 路线不可用，退回系统 python3" >&2
     rm -rf "$ROOT/venv"
     install_with_system_python || {
-        echo "装不上：既取不到 uv（缺 curl/wget 或无网络），系统 python3 也不满足 >= 3.11 + venv + pip" >&2
+        echo "装不上：既取不到 uv（缺 curl/wget 或无网络），系统 python3 也不满足 >= 3.12 + venv + pip" >&2
         exit 1
     }
 fi

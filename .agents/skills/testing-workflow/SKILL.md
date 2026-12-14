@@ -38,7 +38,7 @@ cd "$R" && PYTHONPATH="$R" .venv/bin/python -P -m unittest discover -s tests -t 
 feature 分支 push 不会自动跑 ci.yml（只有 main 跑），要三平台结果就手动起：
 
 ```bash
-gh workflow run ci.yml --ref <分支>            # 三平台 × 3.11/3.14
+gh workflow run ci.yml --ref <分支>            # 三平台 × 3.12/3.14
 gh workflow run sdk.yml --ref <分支>           # SDK 契约 + mypy + 示例 demo
 gh run list --workflow ci.yml --branch <分支> --limit 3
 gh run view <run-id>                           # 判结果看这个，别信 `gh run watch` 的退出码

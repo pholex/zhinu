@@ -1,6 +1,6 @@
 # Xiaoyu Agent SDK
 
-Python 3.11+ host API for the Xiaoyu workspace execution engine. The SDK runs in
+Python 3.12+ host API for the Xiaoyu workspace execution engine. The SDK runs in
 your process and depends on the exact same version of `xiaoyu-agent`.
 
 ## Installation

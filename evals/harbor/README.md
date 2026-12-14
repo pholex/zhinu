@@ -74,7 +74,7 @@ DEEPSEEK_API_KEY=... / ANTHROPIC_API_KEY=... / OPENAI_API_KEY=... / GEMINI_API_K
 `run` 做的事：读 `.env` → 没给 `--wheel` 就在仓库根 `uv build --wheel` →
 生成 `runs/<job>/_generated_config.json`（不含密钥）→ `harbor run`。每个任务容器里：
 上传 wheel 与 `install.sh`，以 root 装进 `/installed-agent/venv`（有 uv 用 uv，没有就
-curl 装一个，再不行退回系统 python3 ≥ 3.11 + venv），然后以任务用户执行
+curl 装一个，再不行退回系统 python3 ≥ 3.12 + venv），然后以任务用户执行
 
 ```
 xiaoyu -p --yolo --unattended --no-sandbox --output-format stream-json \

@@ -13,7 +13,7 @@ readme = "README.md"
 # PEP 639 SPDX 字符串形式：table 形式已被新 setuptools 弃用
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 # 精确锁版本（供应链纪律）：范围声明会让 PyPI 上被投毒的
 # 新版本无需审查自动进入用户机器。升级 = 有意改这一行并重跑测试。
 dependencies = [
@@ -38,7 +38,7 @@ spreadsheet = ["openpyxl==3.1.5"]
 sdk = ["jsonschema==4.26.0"]
 # TUI 前端（输入补全/跨会话历史/底部状态栏/富文本确认框）。
 # 可选：缺包时自动退回明文 REPL。同主依赖一样精确锁版本；
-# rich 15 移除 Python 3.8 支持，项目最低 Python 3.11 不受影响。
+# rich 15 移除 Python 3.8 支持，项目最低 Python 3.12 不受影响。
 tui = [
     "prompt_toolkit==3.0.53",
     "rich==15.0.0",

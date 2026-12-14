@@ -35,4 +35,4 @@ preamble: |
   reply with a short summary of what was done.
 
 # 容器里 uv 选解释器的版本约束：系统 python 满足就复用，不满足由 uv 下载
-python_spec: ">=3.11,<3.15"
+python_spec: ">=3.12,<3.15"
