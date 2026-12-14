@@ -1,4 +1,4 @@
-# CI：三平台 × 3.11/3.14 全矩阵，每次 push/PR 都跑。
+# CI：三平台 × 3.12/3.14 全矩阵，每次 push/PR 都跑。
 # 测试全部不打网络（eval 需要真实模型，不进 CI）。
 name: ci
 
@@ -37,7 +37,7 @@ jobs:
       #  把日常收成 windows-only、全矩阵只在发版/手动时跑；2026-08-14 转公开后放开。
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.11", "3.14"]
+        python: ["3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

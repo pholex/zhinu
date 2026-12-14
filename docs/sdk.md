@@ -9,7 +9,7 @@
 
 ## 安装与首次调用
 
-源码开发安装（Python 3.11+）：
+源码开发安装（Python 3.12+）：
 
 ```sh
 python -m pip install -e '.[sdk]'

@@ -168,7 +168,7 @@ context_tokens 是当前上下文估算。仅 output_status 为 valid 时消费 
 |---|---|---|---|
 | 0.59.0 | `xiaoyu-agent[sdk]==0.59.0` | >=3.11 | 六组跨平台 CI 与 wheel 安装检查 |
 
-CI 覆盖 Linux/macOS/Windows × Python 3.11/3.14，发布流程以全部通过为前提。
+CI 覆盖 Linux/macOS/Windows × Python 3.12/3.14，发布流程以全部通过为前提。
 不承诺低版本 Python、其他内核版本或未验证平台的操作系统沙箱能力。
 0.x 破坏性变更升级 minor；移除既有接口前至少保留一个 minor 的弃用窗口。
 

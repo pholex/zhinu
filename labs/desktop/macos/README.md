@@ -7,7 +7,7 @@ WKWebView 承载任务工作台。应用启动一个自己的 Python 服务进�
 ## 构建与打开
 
 需要 macOS、Xcode Command Line Tools，以及已安装本仓库 `[serve]` 和 `httpx`
-的 Python 3.11+ 环境。在 lab 工作树根目录运行：
+的 Python 3.12+ 环境。在 lab 工作树根目录运行：
 
 ```bash
 /path/to/venv/bin/python labs/desktop/macos/build.py
