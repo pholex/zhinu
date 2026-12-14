@@ -11,7 +11,7 @@
 搜索、抓取、筛选全在厂商服务端发生，本地不落任何中间结果。
 
 后端按 XIAOYU_SEARCH_PROVIDER 选（config.search_provider）。两种形态：
-- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，xai/grok-4.7、openai/gpt-6.3-astra 与
+- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，openai/gpt-6.3-astra、xai/grok-4.7 与
   bedrock/openai.gpt-6-luna 走 Responses——搜索模型自己搜、自己写带来源的结论。
   DeepSeek 的 Responses 接口忽略内置搜索，搜索必须单独走 /anthropic；不改变主对话的
   协议。2026-10-03 实测返回服务端搜索调用与结果块。
@@ -48,8 +48,8 @@ class SearchBackend:
 #  模型选各家里"够用且便宜"的档：搜索是有界辅助任务，不需要旗舰。
 SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
-    "xai": SearchBackend("xai", "grok-4.7"),
     "openai": SearchBackend("openai", "gpt-6.3-astra"),
+    "xai": SearchBackend("xai", "grok-4.7"),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }
