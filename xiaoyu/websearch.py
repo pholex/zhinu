@@ -18,7 +18,7 @@
   gemini/gemini-3.8-flash 同理单独走原生 Interactions API 的 google_search（见
   gemini_search.py）：主对话用的 OpenAI 兼容端点没有承诺内置搜索。
   vertex/gemini-3.8-flash 用 Vertex 快速模式的 key（GOOGLE_API_KEY）走 generateContent 的
-  googleSearch（见 vertex_search.py）；这把 key 不注册成 provider，只用于搜索。
+  googleSearch（见 vertex_search.py）；搜索自己找这把 key，不依赖主对话的 vertex provider。
 - **裸检索**（kind="raw"）：deepseek-search 直接调 DeepSeek 的 /v1/tools/search，拿回
   结构化结果列表（标题 / URL / 日期 / 片段），不经任何模型；结论由主模型自己从结果里
   归纳，要原文再用 web_fetch。结果可审计、按次计费，不吃搜索模型的 token。
