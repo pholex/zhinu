@@ -639,3 +639,142 @@ class TestGeminiSearch(unittest.TestCase):
         config = _config("xai")
         self.assertIn("已切换搜索后端：gemini（gemini-3.8-flash）", search_command(config, registry, "gemini"))
         self.assertIn("gemini · gemini-3.8-flash · 已配置", search_command(config, registry, ""))
+
+
+class TestVertexSearch(unittest.TestCase):
+    """vertex：Vertex 快速模式的 key 不注册成 provider，只凭 GOOGLE_API_KEY 走原生 generateContent。"""
+
+    def setUp(self):
+        self.requests = []
+        self.key = "test-vertex-key"
+
+    def tool(self, replies):
+        import httpx2
+
+        replies = iter(replies)
+
+        def respond(request):
+            self.requests.append(request)
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            code, data = reply if isinstance(reply, tuple) else (200, reply)
+            return httpx2.Response(code, json=data)
+
+        for target, kwargs in (
+            ("xiaoyu.vertex_search.netproxy.http_client",
+             {"side_effect": lambda: httpx2.Client(transport=httpx2.MockTransport(respond))}),
+            #  不碰本机环境与 Keychain：key 只从这里来
+            ("xiaoyu.websearch.find_api_key", {"side_effect": lambda names: self.key}),
+        ):
+            patcher = mock.patch(target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.config = _config("vertex")
+        self.usage = Usage()
+        #  registry 里没有任何 Google 的 provider：这个后端不靠它
+        return make_web_search_tool(self.config, _registry(), self.usage, NullSink())
+
+    @staticmethod
+    def body(finish="STOP", queries=("q1",), chunks=(("https://vertexaisearch.cloud.google.com/r/1", "a.example"),),
+             text="结论正文"):
+        return {
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "不该出现的思考", "thought": True},
+                                                       {"text": text, "thoughtSignature": "sig"}]},
+                "finishReason": finish,
+                "groundingMetadata": {
+                    "webSearchQueries": list(queries),
+                    "groundingChunks": [{"web": {"uri": uri, "title": domain, "domain": domain}} for uri, domain in chunks],
+                    "searchEntryPoint": {"renderedContent": "<div>建议</div>"},
+                },
+            }],
+            "usageMetadata": {"promptTokenCount": 42, "candidatesTokenCount": 149, "thoughtsTokenCount": 295,
+                              "totalTokenCount": 486},
+        }
+
+    def test_native_request_shape_answer_and_usage(self):
+        import json
+
+        redirect = "https://vertexaisearch.cloud.google.com/r/"
+        tool = self.tool([self.body(chunks=((redirect + "1", "a.example"), (redirect + "1", "a.example"),
+                                            (redirect + "2", "b.example")))])
+        self.assertTrue(tool.available())
+        out = tool.handler(query="最新稳定版是多少")
+        request = self.requests[0]
+        self.assertEqual(str(request.url), "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+                                           "gemini-3.8-flash:generateContent")
+        self.assertEqual(request.headers["x-goog-api-key"], "test-vertex-key")
+        self.assertNotIn("Authorization", request.headers)
+        sent = json.loads(request.content)
+        self.assertEqual(sent["contents"], [{"role": "user", "parts": [{"text": "最新稳定版是多少"}]}])
+        self.assertEqual(sent["tools"], [{"googleSearch": {}}])
+        self.assertIn("当前日期", sent["systemInstruction"]["parts"][0]["text"])
+        self.assertEqual(out, "[联网搜索结论 · 由 gemini-3.8-flash 服务端搜索得出，时效信息以此为准]\n"
+                              f"结论正文\n来源：\n- a.example：{redirect}1\n- b.example：{redirect}2")
+        self.assertNotIn("建议", out)
+        #  思考 token 单列、不含在 candidates 里（实测 42 + 149 + 295 = 486），并入输出
+        entry = self.usage.by_model["vertex/gemini-3.8-flash"]
+        self.assertEqual((entry.prompt_tokens, entry.completion_tokens), (42, 444))
+
+    def test_sources_are_capped(self):
+        chunks = tuple((f"https://vertexaisearch.cloud.google.com/r/{i}", "a.example") for i in range(12))
+        out = self.tool([self.body(chunks=chunks)]).handler(query="q")
+        self.assertEqual(out.count("\n- "), 8)
+
+    def test_ungrounded_or_incomplete_is_rejected_but_accounted(self):
+        tool = self.tool([self.body(queries=()), self.body(chunks=()), self.body(finish="MAX_TOKENS")])
+        self.assertIn("未返回搜索调用与来源", tool.handler(query="q"))
+        self.assertIn("未返回搜索调用与来源", tool.handler(query="q"))
+        out = tool.handler(query="q")
+        self.assertTrue(out.startswith("ERROR:"))
+        self.assertIn("未完成", out)
+        self.assertNotIn("结论正文", out)
+        self.assertEqual(self.usage.by_model["vertex/gemini-3.8-flash"].prompt_tokens, 126)
+
+    def test_bad_shapes_never_raise(self):
+        tool = self.tool([[1], {"candidates": "x", "usageMetadata": []},
+                          {"candidates": [3, {"content": {"parts": [1, {"text": 5}]}, "groundingMetadata": 7}]}])
+        for _ in range(3):
+            self.assertTrue(tool.handler(query="q").startswith("ERROR:"))
+        self.assertEqual(self.usage.by_model, {})
+
+    def test_status_codes_and_redaction(self):
+        import httpx2
+
+        tool = self.tool([(403, [{"error": {"code": 403, "message": "Requests to this API are blocked.",
+                                            "status": "PERMISSION_DENIED"}}]),
+                          (429, {}),
+                          (400, {"error": {"message": "proxy Bearer sk-live-secret refused"}}),
+                          httpx2.ConnectError("Bearer private-token refused")])
+        out = tool.handler(query="q")
+        self.assertIn("gemini 后端", out)
+        self.assertIn("服务端说明：Requests to this API are blocked.", out)
+        self.assertIn("再试一次", tool.handler(query="q"))
+        self.assertNotIn("sk-live-secret", tool.handler(query="q"))
+        out = tool.handler(query="q")
+        self.assertIn("ConnectError", out)
+        self.assertNotIn("private-token", out)
+
+    def test_missing_key_hides_tool_and_names_the_variable(self):
+        tool = self.tool([])
+        self.key = None
+        self.assertFalse(tool.available())
+        self.assertIn("GOOGLE_API_KEY", tool.handler(query="q"))
+        config = _config("xai")
+        out = search_command(config, _registry(), "vertex")
+        self.assertIn("需要 GOOGLE_API_KEY", out)
+        self.assertEqual(config.search_provider, "xai")
+        self.assertIn("vertex · gemini-3.8-flash · 未配置", search_command(config, _registry(), ""))
+        self.key = "test-vertex-key"
+        self.assertIn("已切换搜索后端：vertex", search_command(config, _registry(), "vertex"))
+        self.assertEqual(self.requests, [])
+
+
+class TestGoogleKeyNamesAreSplit(unittest.TestCase):
+    def test_gemini_preset_no_longer_falls_back_to_the_shared_google_name(self):
+        from xiaoyu.providers import PRESETS
+        from xiaoyu.vertex_search import KEY_ENVS
+
+        self.assertEqual(PRESETS["gemini"].key_envs, ("GEMINI_API_KEY",))
+        self.assertEqual(KEY_ENVS, ("GOOGLE_API_KEY",))
