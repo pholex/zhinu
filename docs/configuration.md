@@ -137,7 +137,7 @@ XIAOYU_API_KEY=<key>
 | `XIAOYU_COMPUTER_USE_SOCKET` | 与辅助进程通信的 unix socket 路径（默认 `~/Library/Application Support/xiaoyu/computer-use/ipc.sock`；两端都读这个变量） |
 | `XIAOYU_ENABLE_X_SEARCH` | `x_search` 工具（默认开启，需 `XAI_API_KEY`；`0` 关闭），独立于网页搜索后端 |
 | `XIAOYU_ENABLE_DEEP_RESEARCH` | Gemini 后台研究工具（默认开启，需 Gemini key；`0` 关闭），支持提交、查询报告与取消 |
-| `XIAOYU_SEARCH_PROVIDER` | 搜索走哪家：`deepseek`（默认，deepseek-flash，需 `DEEPSEEK_API_KEY`）、`openai`（gpt-6.3-astra，需 `OPENAI_API_KEY`，走 OpenAI Responses）、`xai`（grok-4.7，需 `XAI_API_KEY`）、`bedrock`（openai.gpt-6-luna，走 Mantle Responses）或 `deepseek-search`（DeepSeek 原始检索接口，不经模型，需 `DEEPSEEK_API_KEY`，见下文）。DeepSeek 搜索单独走 Anthropic 兼容接口，主对话协议不变；其 Responses 接口不支持内置搜索。所选 provider 未注册时不挂载工具；Bedrock 鉴权与权限见下方 |
+| `XIAOYU_SEARCH_PROVIDER` | 搜索走哪家：`deepseek`（默认，deepseek-flash，需 `DEEPSEEK_API_KEY`）、`openai`（gpt-6.3-astra，需 `OPENAI_API_KEY`，走 OpenAI Responses）、`xai`（grok-4.7，需 `XAI_API_KEY`）、`gemini`（gemini-3.8-flash，需 `GEMINI_API_KEY`，单独走 Gemini 原生 Interactions API 的 Google 搜索，请求带 `store=false` 不在服务端留存）、`bedrock`（openai.gpt-6-luna，走 Mantle Responses）或 `deepseek-search`（DeepSeek 原始检索接口，不经模型，需 `DEEPSEEK_API_KEY`，见下文）。DeepSeek 搜索单独走 Anthropic 兼容接口，主对话协议不变（Gemini 同理）；其 Responses 接口不支持内置搜索。所选 provider 未注册时不挂载工具；Bedrock 鉴权与权限见下方 |
 | `XIAOYU_ENABLE_BROWSER` | `browser` 浏览器工具（依赖可选 `[browser]` extra 的 playwright，没装时本来就不出现） |
 | `XIAOYU_ENABLE_PLUGINS` | entry point 组 `xiaoyu.tools` 的第三方工具**包**（代码级；和 `xiaoyu plugin` 装的**内容包**不是一回事，见下） |
 | `XIAOYU_ENABLE_MCP` | MCP server 挂载 |

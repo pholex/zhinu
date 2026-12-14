@@ -15,6 +15,8 @@
   bedrock/openai.gpt-6-luna 走 Responses——搜索模型自己搜、自己写带来源的结论。
   DeepSeek 的 Responses 接口忽略内置搜索，搜索必须单独走 /anthropic；不改变主对话的
   协议。2026-10-03 实测返回服务端搜索调用与结果块。
+  gemini/gemini-3.8-flash 同理单独走原生 Interactions API 的 google_search（见
+  gemini_search.py）：主对话用的 OpenAI 兼容端点没有承诺内置搜索。
 - **裸检索**（kind="raw"）：deepseek-search 直接调 DeepSeek 的 /v1/tools/search，拿回
   结构化结果列表（标题 / URL / 日期 / 片段），不经任何模型；结论由主模型自己从结果里
   归纳，要原文再用 web_fetch。结果可审计、按次计费，不吃搜索模型的 token。
@@ -50,6 +52,7 @@ SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
     "openai": SearchBackend("openai", "gpt-6.3-astra"),
     "xai": SearchBackend("xai", "grok-4.7"),
+    "gemini": SearchBackend("gemini", "gemini-3.8-flash"),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }
@@ -145,8 +148,11 @@ def make_web_search_tool(
             return _raw_search(config, registry.get(backend.provider), query.strip(),
                                count or RAW_COUNT_DEFAULT)
 
+        instructions = f"当前日期：{date.today().isoformat()}。{SEARCH_INSTRUCTIONS}"
+        if backend.provider == "gemini":
+            return _gemini_search(config, registry.get(backend.provider), backend, query, instructions, usage)
+
         try:
-            instructions = f"当前日期：{date.today().isoformat()}。{SEARCH_INSTRUCTIONS}"
             if backend.provider == "deepseek":
                 from . import messages
 
@@ -261,6 +267,29 @@ def make_web_search_tool(
         check_fn=lambda: config.enable_web_search and (b := _backend()) is not None
         and registry.get(b.provider) is not None,
     )
+
+
+def _gemini_search(config: Config, provider, backend: SearchBackend, query: str,
+                   instructions: str, usage) -> str:
+    """Gemini：单独发一次原生 interaction。没完成或没来源也照记 token 账——钱已经花了。"""
+    from . import gemini_search
+
+    try:
+        result = gemini_search.search(provider, backend.model, query, instructions,
+                                      request_timeout(config.request_timeout))
+    except Exception as exc:  # noqa: BLE001 - 搜索失败不该打断主流程
+        return (
+            f"ERROR: 联网搜索失败（{type(exc).__name__}: {_redact(str(exc))}）。"
+            "可以换个问法重试一次；再失败就基于已有信息继续，并向用户说明。"
+        )
+    if result.input_tokens or result.output_tokens:
+        usage.add(f"{backend.provider}/{backend.model}", result.input_tokens, result.output_tokens)
+    if result.error:
+        return "ERROR: " + result.error
+    if not result.answer:
+        return "联网搜索没有返回内容。请换个问法，或基于已有信息继续。"
+    answer = result.answer + "\n来源：\n" + "\n".join(f"- {item}" for item in result.sources)
+    return f"[联网搜索结论 · 由 {backend.model} 服务端搜索得出，时效信息以此为准]\n{answer}"
 
 
 def _raw_search(config: Config, provider, query: str, count: int) -> str:

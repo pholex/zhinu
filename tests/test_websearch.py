@@ -506,3 +506,136 @@ class TestRawSearchBackend(unittest.TestCase):
         self.assertIn("已切换搜索后端：deepseek-search", search_command(config, registry, "deepseek-search"))
         self.assertEqual(config.search_provider, "deepseek-search")
         self.assertIn("deepseek-search · v1/tools/search · 已配置", search_command(config, registry, ""))
+
+
+class TestGeminiSearch(unittest.TestCase):
+    """gemini：搜索单独走原生 Interactions API，主对话的 OpenAI 兼容地址只用来推端点。"""
+
+    BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+    def setUp(self):
+        self.requests = []
+
+    def tool(self, replies):
+        import httpx2
+
+        replies = iter(replies)
+
+        def respond(request):
+            self.requests.append(request)
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            code, data = reply if isinstance(reply, tuple) else (200, reply)
+            return httpx2.Response(code, json=data)
+
+        patcher = mock.patch("xiaoyu.gemini_search.netproxy.http_client",
+                             side_effect=lambda: httpx2.Client(transport=httpx2.MockTransport(respond)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = _config("gemini")
+        self.usage = Usage()
+        registry = Registry([Provider("gemini", self.BASE, "test-gemini-key", ("gemini-3.8-flash",))])
+        return make_web_search_tool(self.config, registry, self.usage, NullSink())
+
+    @staticmethod
+    def body(status="completed", searched=True, annotations=(("https://a.example/1", "甲"),),
+             results=(), text="结论正文", usage=None):
+        steps = [{"type": "thought", "summary": [{"type": "text", "text": "不该出现的思考"}], "signature": "sig"}]
+        if searched:
+            steps.append({"type": "google_search_call", "id": "c1", "arguments": {"queries": ["q"]}})
+            steps.append({"type": "google_search_result", "call_id": "c1",
+                          "result": [{"url": url, "title": "t", "snippet": "s"} for url in results],
+                          "search_suggestions": "<div>建议</div>"})
+        steps.append({"type": "model_output", "content": [{
+            "type": "text", "text": text,
+            "annotations": [{"type": "url_citation", "url": url, "title": title,
+                             "start_index": 0, "end_index": 2} for url, title in annotations],
+        }]})
+        return {"id": "i1", "object": "interaction", "status": status, "model": "gemini-3.8-flash", "steps": steps,
+                "usage": usage if usage is not None else
+                {"total_input_tokens": 120, "total_output_tokens": 30, "total_thought_tokens": 10, "total_tokens": 160}}
+
+    def test_native_request_shape_answer_and_usage(self):
+        import json
+
+        tool = self.tool([self.body(annotations=(("https://a.example/1", "甲"), ("https://a.example/1", "甲"),
+                                                 ("https://b.example/2", "乙")))])
+        self.assertTrue(tool.available())
+        out = tool.handler(query="最新稳定版是多少")
+        request = self.requests[0]
+        self.assertEqual(str(request.url), "https://generativelanguage.googleapis.com/v1beta/interactions")
+        self.assertEqual(request.headers["x-goog-api-key"], "test-gemini-key")
+        self.assertNotIn("Authorization", request.headers)
+        self.assertEqual(request.headers["Api-Revision"], "2026-05-20")
+        sent = json.loads(request.content)
+        self.assertEqual(sent["model"], "gemini-3.8-flash")
+        self.assertEqual(sent["input"], "最新稳定版是多少")
+        self.assertEqual(sent["tools"], [{"type": "google_search"}])
+        #  一次性调用：不在服务端留存
+        self.assertIs(sent["store"], False)
+        self.assertIn("当前日期", sent["system_instruction"])
+        self.assertEqual(out, "[联网搜索结论 · 由 gemini-3.8-flash 服务端搜索得出，时效信息以此为准]\n"
+                              "结论正文\n来源：\n- https://a.example/1\n- https://b.example/2")
+        self.assertNotIn("思考", out)
+        self.assertNotIn("建议", out)
+        #  思考 token 并入输出
+        entry = self.usage.by_model["gemini/gemini-3.8-flash"]
+        self.assertEqual((entry.prompt_tokens, entry.completion_tokens), (120, 40))
+
+    def test_uncited_results_are_the_fallback_sources(self):
+        tool = self.tool([self.body(annotations=(), results=("https://r.example/1",))])
+        self.assertIn("- https://r.example/1", tool.handler(query="q"))
+
+    def test_ungrounded_or_incomplete_is_rejected_but_accounted(self):
+        tool = self.tool([self.body(searched=False), self.body(annotations=()), self.body(status="incomplete")])
+        out = tool.handler(query="q")
+        self.assertTrue(out.startswith("ERROR:"))
+        self.assertIn("未返回搜索调用与来源", out)
+        self.assertIn("未返回搜索调用与来源", tool.handler(query="q"))
+        out = tool.handler(query="q")
+        self.assertIn("未完成", out)
+        self.assertNotIn("结论正文", out)
+        self.assertEqual(self.usage.by_model["gemini/gemini-3.8-flash"].prompt_tokens, 360)
+
+    def test_bad_shapes_never_raise(self):
+        tool = self.tool([[1], {"status": "completed", "steps": "x", "usage": []},
+                          {"status": "completed", "steps": [1, {"type": "model_output", "content": [3, {"type": "text"}]}],
+                           "usage": {"total_input_tokens": "9", "total_output_tokens": -1}}])
+        for _ in range(3):
+            self.assertTrue(tool.handler(query="q").startswith("ERROR:"))
+        self.assertEqual(self.usage.by_model, {})
+
+    def test_status_codes_and_redaction(self):
+        import httpx2
+
+        tool = self.tool([(402, {"error": {"code": 402, "message": "Your prepayment credits are depleted."}}),
+                          (429, {}),
+                          (400, {"error": {"message": "proxy Bearer sk-live-secret refused"}}),
+                          httpx2.ConnectError("Bearer private-token refused"),
+                          #  数组包着的错误正文（实测 403 的形态）也要取出 message
+                          (403, [{"error": {"code": 403, "message": "Requests to this API are blocked.",
+                                            "status": "PERMISSION_DENIED"}}])])
+        out = tool.handler(query="q")
+        self.assertIn("预付费额度已用完", out)
+        self.assertIn("prepayment credits", out)
+        self.assertIn("不要原样重试", out)
+        self.assertIn("再试一次", tool.handler(query="q"))
+        self.assertNotIn("sk-live-secret", tool.handler(query="q"))
+        out = tool.handler(query="q")
+        self.assertIn("ConnectError", out)
+        self.assertNotIn("private-token", out)
+        out = tool.handler(query="q")
+        self.assertIn("服务端说明：Requests to this API are blocked.", out)
+        self.assertNotIn("PERMISSION_DENIED", out)
+        self.assertEqual(self.usage.by_model, {})
+
+    def test_unconfigured_provider_and_switch(self):
+        config = _config("gemini")
+        tool = make_web_search_tool(config, _registry(), Usage(), NullSink())
+        self.assertFalse(tool.available())
+        self.assertIn("GEMINI_API_KEY", tool.handler(query="q"))
+        registry = Registry([Provider("gemini", self.BASE, "test-gemini-key", ("m",))])
+        config = _config("xai")
+        self.assertIn("已切换搜索后端：gemini（gemini-3.8-flash）", search_command(config, registry, "gemini"))
+        self.assertIn("gemini · gemini-3.8-flash · 已配置", search_command(config, registry, ""))
