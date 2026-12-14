@@ -11,10 +11,14 @@
 搜索、抓取、筛选全在厂商服务端发生，本地不落任何中间结果。
 
 后端按 XIAOYU_SEARCH_PROVIDER 选（config.search_provider）。两种形态：
-- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，xai/grok-4.7、openai/gpt-6.3-astra 与
+- **模型托管**（kind="model"）：deepseek-flash 走 Anthropic 兼容接口，openai/gpt-6.3-astra、xai/grok-4.7 与
   bedrock/openai.gpt-6-luna 走 Responses——搜索模型自己搜、自己写带来源的结论。
   DeepSeek 的 Responses 接口忽略内置搜索，搜索必须单独走 /anthropic；不改变主对话的
   协议。2026-10-03 实测返回服务端搜索调用与结果块。
+  gemini/gemini-4-hydrogen 同理单独走原生 Interactions API 的 google_search（见
+  gemini_search.py）：主对话用的 OpenAI 兼容端点没有承诺内置搜索。
+  vertex/gemini-4-hydrogen 用 Vertex 快速模式的 key（GOOGLE_API_KEY）走 generateContent 的
+  googleSearch（见 vertex_search.py）；搜索自己找这把 key，不依赖主对话的 vertex provider。
 - **裸检索**（kind="raw"）：deepseek-search 直接调 DeepSeek 的 /v1/tools/search，拿回
   结构化结果列表（标题 / URL / 日期 / 片段），不经任何模型；结论由主模型自己从结果里
   归纳，要原文再用 web_fetch。结果可审计、按次计费，不吃搜索模型的 token。
@@ -26,12 +30,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from . import ui
-from .config import Config
+from .config import Config, MissingApiKey, find_api_key
 from .events import Notice, UISink
 from .mcp import _redact
 from .providers import DEFAULT_BEDROCK_REGION, PRESETS, Registry, request_timeout
 from .render import PlainSink
 from .tools import Tool
+from .vertex_search import KEY_ENVS as VERTEX_KEY_ENVS
 from .webfetch import COMMON_STATUS_HINTS, status_message, tools_post
 
 
@@ -43,13 +48,19 @@ class SearchBackend:
     model: str
     #  model = 搜索模型写结论；raw = 直接返回检索接口的结果列表，不经模型
     kind: str = "model"
+    #  非空 = 这个后端不挂在 registry 的 provider 上，凭这几个键名自己找 key
+    #  （目前只有 vertex：快速模式的 key 只能搜索，主对话没有它能说的协议）
+    key_envs: tuple[str, ...] = ()
 
 
 #  模型选各家里"够用且便宜"的档：搜索是有界辅助任务，不需要旗舰。
 SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
-    "xai": SearchBackend("xai", "grok-4.7"),
     "openai": SearchBackend("openai", "gpt-6.3-astra"),
+    "xai": SearchBackend("xai", "grok-4.7"),
+    #  2026-12-15 两个 Google 后端由 gemini-3.8-flash 换成 gemini-4-hydrogen，各用真实 key 实测两次
+    "gemini": SearchBackend("gemini", "gemini-4-hydrogen"),
+    "vertex": SearchBackend("vertex", "gemini-4-hydrogen", key_envs=VERTEX_KEY_ENVS),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }
@@ -69,6 +80,30 @@ _RAW_STATUS_HINTS = {
 }
 
 
+def _own_key(backend: SearchBackend) -> str | None:
+    """自带键名的后端的 key；引用写错（${env:…} 指空）按未配置处理，不在这里抛。"""
+    try:
+        return find_api_key(backend.key_envs)
+    except MissingApiKey:
+        return None
+
+
+def _configured(registry: Registry, backend: SearchBackend) -> bool:
+    if backend.key_envs:
+        return _own_key(backend) is not None
+    return registry.get(backend.provider) is not None
+
+
+def _requirement(name: str, backend: SearchBackend) -> str:
+    """没配好时告诉用户缺什么。"""
+    if backend.key_envs:
+        return backend.key_envs[0]
+    if backend.provider == "bedrock":
+        return "XIAOYU_BEDROCK_REGION 与 AWS 凭证链"
+    preset = PRESETS.get(backend.provider)
+    return preset.key_envs[0] if preset else name
+
+
 def search_command(config: Config, registry: Registry, args: str) -> str:
     """会话内查看或切换后端；只改内存配置，不探测网络、不改持久配置。"""
     parts = args.split()
@@ -76,7 +111,7 @@ def search_command(config: Config, registry: Registry, args: str) -> str:
         state = "" if config.enable_web_search else "（联网搜索已禁用）"
         lines = [f"当前搜索后端：{config.search_provider}{state}"]
         for name, backend in SEARCH_BACKENDS.items():
-            available = "已配置" if registry.get(backend.provider) is not None else "未配置"
+            available = "已配置" if _configured(registry, backend) else "未配置"
             lines.append(f"  {name} · {backend.model} · {available}")
         lines.append(f"用 /search {_BACKEND_CHOICES} 切换，仅当前会话生效。")
         return "\n".join(lines)
@@ -86,10 +121,8 @@ def search_command(config: Config, registry: Registry, args: str) -> str:
         return "联网搜索已禁用；需先启用 XIAOYU_ENABLE_WEB_SEARCH，原搜索后端未改变。"
     name = parts[0]
     backend = SEARCH_BACKENDS[name]
-    if registry.get(backend.provider) is None:
-        hint = ("XIAOYU_BEDROCK_REGION 与 AWS 凭证链"
-                if name == "bedrock" else PRESETS[backend.provider].key_envs[0])
-        return f"未配置 {name}（需要 {hint}）；原搜索后端未改变。"
+    if not _configured(registry, backend):
+        return f"未配置 {name}（需要 {_requirement(name, backend)}）；原搜索后端未改变。"
     config.search_provider = name
     return f"已切换搜索后端：{name}（{backend.model}），下一次搜索生效，仅当前会话。"
 
@@ -117,6 +150,17 @@ def make_web_search_tool(
     def _backend() -> SearchBackend | None:
         return SEARCH_BACKENDS.get(config.search_provider)
 
+    #  自带键名的后端：找到的 key 记在本工具上。可用性每轮都要问，而找 key 可能要
+    #  起一次 Keychain 子进程；没找到的不记，用户补上后下一轮就能认到
+    own_keys: dict[str, str] = {}
+
+    def _ready(backend: SearchBackend) -> bool:
+        if not backend.key_envs:
+            return registry.get(backend.provider) is not None
+        if backend.provider not in own_keys and (key := _own_key(backend)):
+            own_keys[backend.provider] = key
+        return backend.provider in own_keys
+
     def web_search(query: str, count=None) -> str:
         if not config.enable_web_search:
             return "ERROR: 联网搜索已禁用（XIAOYU_ENABLE_WEB_SEARCH）。"
@@ -130,12 +174,12 @@ def make_web_search_tool(
                 f"ERROR: XIAOYU_SEARCH_PROVIDER={config.search_provider!r} 不认识，"
                 f"可选：{'、'.join(SEARCH_BACKENDS)}。请提示用户改配置。"
             )
-        if registry.get(backend.provider) is None:
+        if not _ready(backend):
             key_hint = ""
             if backend.provider == "bedrock":
                 key_hint = "（设置 XIAOYU_BEDROCK_REGION 并配置 AWS 凭证链）"
-            elif preset := PRESETS.get(backend.provider):
-                key_hint = f"（缺 {preset.key_envs[0]}）"
+            elif backend.key_envs or backend.provider in PRESETS:
+                key_hint = f"（缺 {_requirement(backend.provider, backend)}）"
             return (
                 f"ERROR: 未配置 {backend.provider} 直连{key_hint}，联网搜索不可用。"
                 "请改用其它途径，或提示用户配置。"
@@ -145,8 +189,12 @@ def make_web_search_tool(
             return _raw_search(config, registry.get(backend.provider), query.strip(),
                                count or RAW_COUNT_DEFAULT)
 
+        instructions = f"当前日期：{date.today().isoformat()}。{SEARCH_INSTRUCTIONS}"
+        if backend.provider in {"gemini", "vertex"}:
+            return _google_search(config, registry, backend, query, instructions, usage,
+                                  own_keys.get(backend.provider, ""))
+
         try:
-            instructions = f"当前日期：{date.today().isoformat()}。{SEARCH_INSTRUCTIONS}"
             if backend.provider == "deepseek":
                 from . import messages
 
@@ -259,8 +307,38 @@ def make_web_search_tool(
         #  选中的后端没配好（名字不对/缺 key）就不进 schemas
         #  （handler 里再兜一次底，防注册后 key 失效，且错误文案更具体）
         check_fn=lambda: config.enable_web_search and (b := _backend()) is not None
-        and registry.get(b.provider) is not None,
+        and _ready(b),
     )
+
+
+def _google_search(config: Config, registry: Registry, backend: SearchBackend, query: str,
+                   instructions: str, usage, own_key: str = "") -> str:
+    """Google 两条原生通道：gemini 走 Gemini API 的 interaction，vertex 走 Vertex 的
+    generateContent。没完成或没来源也照记 token 账——钱已经花了。"""
+    timeout = request_timeout(config.request_timeout)
+    try:
+        if backend.provider == "vertex":
+            from . import vertex_search
+
+            result = vertex_search.search(own_key, backend.model, query, instructions, timeout)
+        else:
+            from . import gemini_search
+
+            result = gemini_search.search(registry.get(backend.provider), backend.model, query,
+                                          instructions, timeout)
+    except Exception as exc:  # noqa: BLE001 - 搜索失败不该打断主流程
+        return (
+            f"ERROR: 联网搜索失败（{type(exc).__name__}: {_redact(str(exc))}）。"
+            "可以换个问法重试一次；再失败就基于已有信息继续，并向用户说明。"
+        )
+    if result.input_tokens or result.output_tokens:
+        usage.add(f"{backend.provider}/{backend.model}", result.input_tokens, result.output_tokens)
+    if result.error:
+        return "ERROR: " + result.error
+    if not result.answer:
+        return "联网搜索没有返回内容。请换个问法，或基于已有信息继续。"
+    answer = result.answer + "\n来源：\n" + "\n".join(f"- {item}" for item in result.sources)
+    return f"[联网搜索结论 · 由 {backend.model} 服务端搜索得出，时效信息以此为准]\n{answer}"
 
 
 def _raw_search(config: Config, provider, query: str, count: int) -> str:

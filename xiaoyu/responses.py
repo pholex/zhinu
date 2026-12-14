@@ -44,6 +44,8 @@ from .errors import StreamFailed
 CHAT = "chat"
 RESPONSES = "responses"
 ANTHROPIC = "anthropic"
+#  Google 原生 generateContent（见 gemini.py）
+GOOGLE = "google"
 
 #  输出 token 上限的默认值。Messages 协议 max_tokens 必填（chat / Responses 可省，
 #  上游按自家默认），所以三条协议里只有它默认就带。流式给大：Claude 5 线
@@ -814,9 +816,14 @@ class _Completions:
         text_tools: Any = None,
         signs_tools: Any = None,
         max_output_tokens: int | None = None,
+        speaks_google: Any = None,
+        google_client: Any = None,
     ) -> None:
         self._inner = inner
         self._speaks_responses = speaks_responses
+        #  型号 → 是否走 Google 原生协议；client 同样是零参的懒构造（见 Transport.google_client）
+        self._speaks_google = speaks_google or (lambda _model: False)
+        self._google_client = google_client
         #  用户显式设的单次输出上限（Config.max_output_tokens）。None = 不干预：
         #  chat / Responses 不传、Messages 用常量，与从前一个字节不差
         self._max_output_tokens = max_output_tokens
@@ -883,6 +890,14 @@ class _Completions:
             #  （摘要/收尾）取 min(设值, 常量)——上限是"最多"，不是"至少"
             cap = self._max_output_tokens
             extra["max_tokens"] = cap if stream else min(cap, SYNC_MAX_TOKENS)
+        if self._speaks_google(model):
+            #  同样不能先 strip_private：思考签名存在 `_reasoning` 里，to_request 要消费。
+            #  净化是结构性的——请求体逐字段重建，认不得的参数与私有键都没有出口
+            from . import gemini
+
+            return gemini.create(
+                self._google_client(), model, messages, tools, stream, extra, self._provider
+            )
         if self._speaks_anthropic(model):
             #  ⚠️ 和 Responses 一路同理，**不能**先 strip_private：`_reasoning`
             #  正是 to_request 要消费的东西。净化是结构性的——逐块重建，
@@ -957,6 +972,8 @@ class _Chat:
         text_tools: Any = None,
         signs_tools: Any = None,
         max_output_tokens: int | None = None,
+        speaks_google: Any = None,
+        google_client: Any = None,
     ) -> None:
         self.completions = _Completions(
             inner,
@@ -967,6 +984,8 @@ class _Chat:
             text_tools,
             signs_tools,
             max_output_tokens,
+            speaks_google,
+            google_client,
         )
 
 
@@ -995,9 +1014,15 @@ class Transport:
         text_tool_models: tuple[str, ...] = (),
         signature_models: tuple[str, ...] = (),
         max_output_tokens: int | None = None,
+        google_models: tuple[str, ...] = (),
+        google_factory: Any = None,
     ) -> None:
         self._inner = inner
         self.responses_models = tuple(responses_models)
+        #  说 Google 原生协议的型号与它的 client 工厂（懒构造，纪律同 anthropic 一路）
+        self.google_models = tuple(google_models)
+        self._google_factory = google_factory
+        self._google: Any = None
         #  单次输出 token 上限覆写（XIAOYU_MAX_OUTPUT_TOKENS）；None = 不干预
         self.max_output_tokens = max_output_tokens
         self.anthropic_models = tuple(anthropic_models)
@@ -1022,6 +1047,8 @@ class Transport:
             self.uses_text_tools,
             self.signs_tools,
             max_output_tokens,
+            self.speaks_google,
+            self.google_client,
         )
 
     def uses_text_tools(self, model: str) -> bool:
@@ -1045,10 +1072,24 @@ class Transport:
         """这个型号走不走 Anthropic Messages。声明纪律同 responses_models。"""
         return covers(self.anthropic_models, model)
 
+    def speaks_google(self, model: str) -> bool:
+        """这个型号走不走 Google 原生 generateContent。声明纪律同 responses_models。"""
+        return covers(self.google_models, model)
+
     def protocol_for(self, model: str) -> str:
+        if self.speaks_google(model):
+            return GOOGLE
         if self.speaks_anthropic(model):
             return ANTHROPIC
         return RESPONSES if self.speaks_responses(model) else CHAT
+
+    def google_client(self) -> Any:
+        """懒构造 + 缓存，与 anthropic_client 同一纪律。"""
+        if self._google is None:
+            if self._google_factory is None:  # pragma: no cover - 装配错误
+                raise RuntimeError("该 provider 未注入 Google 原生 client 工厂")
+            self._google = self._google_factory()
+        return self._google
 
     def anthropic_client(self) -> Any:
         """懒构造 + 缓存。没配工厂却声明了 anthropic_models 是装配 bug，
@@ -1072,6 +1113,8 @@ class Transport:
             text_tool_models=self.text_tool_models,
             signature_models=self.signature_models,
             max_output_tokens=self.max_output_tokens,
+            google_models=self.google_models,
+            google_factory=self._google_factory,
         )
 
     def __getattr__(self, name: str) -> Any:
@@ -1087,6 +1130,8 @@ def wrap(
     text_tool_models: tuple[str, ...] = (),
     signature_models: tuple[str, ...] = (),
     max_output_tokens: int | None = None,
+    google_models: tuple[str, ...] = (),
+    google_factory: Any = None,
 ) -> Transport:
     return Transport(
         client,
@@ -1097,4 +1142,6 @@ def wrap(
         text_tool_models,
         signature_models,
         max_output_tokens,
+        google_models,
+        google_factory,
     )

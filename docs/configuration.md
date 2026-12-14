@@ -25,7 +25,7 @@ XIAOYU_MODEL=kimi-k3.1-pro xiaoyu
 
 ## 直连厂商
 
-内置直连：deepseek / minimax / moonshot / qwen / zhipu / anthropic / gemini / openai / xai，以及 AWS Bedrock（只凭 AWS 凭证，见下方）。**键名一律用厂商原生名**（别家工具已配过的直接复用）：
+内置直连：deepseek / minimax / moonshot / qwen / zhipu / anthropic / gemini / vertex / openai / xai，以及 AWS Bedrock（只凭 AWS 凭证，见下方）。**键名一律用厂商原生名**（别家工具已配过的直接复用）：
 
 ```ini
 DEEPSEEK_API_KEY=<key>
@@ -34,7 +34,18 @@ MOONSHOT_API_KEY=<key>
 OPENAI_API_KEY=<key>
 ANTHROPIC_API_KEY=<key>
 GEMINI_API_KEY=<key>
+GOOGLE_API_KEY=<key>      # Vertex AI 快速模式
 ```
+
+Google 有两种互不通用的 key，键名分开：`GEMINI_API_KEY` 是 Gemini API（AI Studio）的 key，
+用于 gemini 直连、深度研究与 `gemini` 搜索后端；`GOOGLE_API_KEY` 是 Vertex AI 快速模式的 key，
+用于 vertex 直连与 `vertex` 搜索后端。`GOOGLE_API_KEY` 不再作为 `GEMINI_API_KEY` 的别名。
+
+gemini 与 vertex 两家直连都走 Google 原生的 `generateContent` 接口，内置型号都是
+`gemini-4-carbon`：裸名 `gemini-4-carbon` 走 gemini（`GEMINI_API_KEY`），要走 Vertex 写
+`vertex/gemini-4-carbon`。同一把 key 能调的其它型号同样用前缀点名，例如
+`--model gemini/gemini-3.8-flash`。Vertex 上型号是否可用取决于这把 key 所在账号的计费状态与
+地区，不满足时服务端返回 403；Vertex 快速模式的 key 在 Vertex 的 OpenAI 兼容端点上不可用。`GOOGLE_API_KEY` 是 Google 多个产品共用的名字，不会从子进程环境里剥除。
 
 每家走哪种 wire 协议（chat completions / Responses / Anthropic Messages）、哪些型号能看图，都是按型号内置好的，不用管。
 
@@ -137,7 +148,7 @@ XIAOYU_API_KEY=<key>
 | `XIAOYU_COMPUTER_USE_SOCKET` | 与辅助进程通信的 unix socket 路径（默认 `~/Library/Application Support/xiaoyu/computer-use/ipc.sock`；两端都读这个变量） |
 | `XIAOYU_ENABLE_X_SEARCH` | `x_search` 工具（默认开启，需 `XAI_API_KEY`；`0` 关闭），独立于网页搜索后端 |
 | `XIAOYU_ENABLE_DEEP_RESEARCH` | Gemini 后台研究工具（默认开启，需 Gemini key；`0` 关闭），支持提交、查询报告与取消 |
-| `XIAOYU_SEARCH_PROVIDER` | 搜索走哪家：`deepseek`（默认，deepseek-flash，需 `DEEPSEEK_API_KEY`）、`xai`（grok-4.7，需 `XAI_API_KEY`）、`openai`（gpt-6.3-astra，需 `OPENAI_API_KEY`，走 OpenAI Responses）、`bedrock`（openai.gpt-6-luna，走 Mantle Responses）或 `deepseek-search`（DeepSeek 原始检索接口，不经模型，需 `DEEPSEEK_API_KEY`，见下文）。DeepSeek 搜索单独走 Anthropic 兼容接口，主对话协议不变；其 Responses 接口不支持内置搜索。所选 provider 未注册时不挂载工具；Bedrock 鉴权与权限见下方 |
+| `XIAOYU_SEARCH_PROVIDER` | 搜索走哪家：`deepseek`（默认，deepseek-flash，需 `DEEPSEEK_API_KEY`）、`openai`（gpt-6.3-astra，需 `OPENAI_API_KEY`，走 OpenAI Responses）、`xai`（grok-4.7，需 `XAI_API_KEY`）、`gemini`（gemini-4-hydrogen，需 `GEMINI_API_KEY`，单独走 Gemini 原生 Interactions API 的 Google 搜索，请求带 `store=false` 不在服务端留存）、`vertex`（gemini-4-hydrogen，需 `GOOGLE_API_KEY`，即 Vertex AI 快速模式的 key，走 Vertex 原生 `generateContent` 的 Google 搜索；搜索固定用这个型号，与主对话选哪个型号无关）、`bedrock`（openai.gpt-6-luna，走 Mantle Responses）或 `deepseek-search`（DeepSeek 原始检索接口，不经模型，需 `DEEPSEEK_API_KEY`，见下文）。DeepSeek 搜索单独走 Anthropic 兼容接口，主对话协议不变（Gemini 同理）；其 Responses 接口不支持内置搜索。所选 provider 未注册时不挂载工具；Bedrock 鉴权与权限见下方 |
 | `XIAOYU_ENABLE_BROWSER` | `browser` 浏览器工具（依赖可选 `[browser]` extra 的 playwright，没装时本来就不出现） |
 | `XIAOYU_ENABLE_PLUGINS` | entry point 组 `xiaoyu.tools` 的第三方工具**包**（代码级；和 `xiaoyu plugin` 装的**内容包**不是一回事，见下） |
 | `XIAOYU_ENABLE_MCP` | MCP server 挂载 |
@@ -222,7 +233,7 @@ X Search 除模型 token 外另收搜索费用，按抓取的帖子和用户资�
 
 ### Gemini 深度研究
 
-配置 `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）后，内置的 `deep_research` 可提交
+配置 `GEMINI_API_KEY` 后，内置的 `deep_research` 可提交
 Gemini 后台研究任务，`deep_research_status` 查询进度并获取完整报告，
 `deep_research_cancel` 取消任务（按现有权限规则确认）。例如：
 「用 Gemini Deep Research 研究某主题，返回带来源的中文报告」，

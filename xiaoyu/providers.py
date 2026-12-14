@@ -29,7 +29,7 @@ import httpx2
 
 from . import netproxy
 from .config import GATEWAY_KEY_ENVS, Config, MissingConfig, find_api_key
-from .responses import ANTHROPIC, CHAT, RESPONSES, WILDCARD, covers
+from .responses import ANTHROPIC, CHAT, GOOGLE, RESPONSES, WILDCARD, covers
 from .responses import wrap as wrap_transport
 from .scripted import SCRIPTED_ENV, SCRIPTED_PROVIDER
 from .textcalls import TEXT as TEXT_TOOLS
@@ -178,8 +178,8 @@ class Preset:
     key_envs: tuple[str, ...]
     #  给人看的来源标注
     label: str
-    #  key_envs 里属于**多产品通用名**的子集（如 GOOGLE_API_KEY：gcloud / Maps /
-    #  genai 全家都认）：找 key 照常兜底，但**不进**子进程密钥剥除名单——
+    #  key_envs 里属于**多产品通用名**的子集（如 Google 全家都认的通用键名：gcloud / Maps /
+    #  genai；内置厂商目前没有一家用到，机制保留）：找 key 照常兜底，但**不进**子进程密钥剥除名单——
     #  tools.non_inheritable_env_names 对所有 PRESETS 无条件取并集，剥了通用名
     #  会弄坏用户与模型无关的工作流（agent 里跑 gcloud 脚本莫名缺 key）。
     #  代价是 key 若只放在通用名下会被子进程继承；要剥除保护就用主键名（专名）。
@@ -193,6 +193,8 @@ class Preset:
     #  说 Anthropic Messages 协议的型号（`*` = 整家）。优先级高于 responses_models。
     #  见 messages.py（为什么原生协议优于官方 OpenAI 兼容端点）
     anthropic_models: tuple[str, ...] = ()
+    #  说 Google 原生 generateContent 协议的型号（`*` = 整家），优先级最高。见 gemini.py
+    google_models: tuple[str, ...] = ()
     #  各型号认哪几档推理深度：((型号, (档位…)), …)。**只写实测过的**——没列的型号
     #  不做任何钳制。用途见 effort_for：降级链、子 agent 这些"没有人点名过这个组合"
     #  的场合，带着别的型号的档位过来时就近换成它认的，而不是换来一个 400
@@ -354,28 +356,51 @@ PRESETS: dict[str, Preset] = {
     ),
     "gemini": Preset(
         name="gemini",
-        #  Google 官方 OpenAI 兼容端点（Gemini API）。2026-08-24 实测：
-        #  chat / 流式 / tool_calls / 多轮工具回传 / include_usage /
-        #  reasoning_effort（low/high 都认，low 时思考明显收缩）全通
-        #  2026-10-03 升级到 3.8 Flash：官方 GA，直连文字、流式工具调用与回传实测通过。
-        models=("gemini-3.8-flash",),
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        #  Google 官方 SDK 两个名字都认（GEMINI_API_KEY 优先），同 qwen 的双键理由
-        key_envs=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        #  Gemini API（AI Studio）。2026-12-14 由 gemini-3.8-flash 滚动替换为 gemini-4-carbon，
+        #  同时从官方 OpenAI 兼容端点改走原生 generateContent（翻译在 gemini.py）。
+        #  同日用真实 key 在 gemini-4-carbon 上实测：流式、并行工具调用与结果回传、
+        #  真签名回放与占位签名、截断翻成 length、同步调用全通。
+        #  Models API：inputTokenLimit 1,048,576、outputTokenLimit 32,768（默认的流式输出
+        #  上限比它大，实测服务端照收）。
+        #  下架的 gemini-3.8-flash 仍可用 gemini/gemini-3.8-flash 点名（搜索后端也还用它）
+        models=("gemini-4-carbon",),
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        #  只认 GEMINI_API_KEY。2026-12-14 起不再拿 GOOGLE_API_KEY 兜底：那个名字留给
+        #  Vertex 快速模式的 key（见 vertex_search.py），两种 key 互不通用——Vertex 的 key
+        #  打到这个端点是 403，混用一个名字只会把错误的 key 发到错误的主机
+        key_envs=("GEMINI_API_KEY",),
         label="直连 gemini",
-        #  GOOGLE_API_KEY 是 Google 全家通用名（gcloud / Maps / genai 都认），
-        #  不能进子进程剥除名单；GEMINI_API_KEY 专名照剥。见 Preset.shared_key_envs
-        shared_key_envs=("GOOGLE_API_KEY",),
-        #  2026-08-24 实测收图：四象限（绿/紫/蓝/橙）四色全中
+        #  2026-12-14 在 gemini-4-carbon 上实测收图：四象限（绿/紫/蓝/橙）四色全中
+        #  （3.8-flash 是 2026-08-24 实测）
         vision_models=(WILDCARD,),
-        #  ⚠️ 刻意留在 chat：Gemini 不提供 /responses 端点，只有 OpenAI 兼容层
-        #
-        #  ⚠️ Gemini 3 系工具调用重放必须带回 thought_signature（随流藏在
-        #  tool_calls[].extra_content.google.thought_signature），当前轮缺签名
-        #  直接 400（非当前轮容忍，均 2026-08-24 实测）。并行调用只有第一路带
-        #  签名，且分片不带 index（靠 id 归组，内核侧已兜底）。
-        #  签名的存取/还原/占位纪律见 responses.restore_tool_extras
-        signature_models=(WILDCARD,),
+        #  整家走原生协议。工具调用重放必须带回的思考签名由 gemini.py 自己存取，
+        #  不再经 signature_models 那条 chat 一路的管线（它留给网关后面的 Gemini）
+        google_models=(WILDCARD,),
+        #  2026-12-14 逐档实测（thinkingLevel）：minimal 与 xhigh 是 400
+        #  （"is not supported for this model"），接口枚举里没有 none
+        effort_levels=(("gemini-4-carbon", ("low", "medium", "high", "max")),),
+    ),
+    #  Vertex AI 快速模式（一把 key、不要项目与区域）。与上面的 gemini 是两套互不通用的
+    #  key 与主机：这把 key 只认 aiplatform.googleapis.com 上的原生接口——2026-12-14 实测
+    #  它在 Vertex 的 OpenAI 兼容端点上是 400 / 401（只认 OAuth），所以整家走原生
+    #  generateContent，翻译在 gemini.py。
+    #  与 gemini 同名在册：裸名 gemini-4-carbon 先到先得落在 gemini（它排在前面），
+    #  这里是同名兜底；要点名走这一家写 vertex/gemini-4-carbon。
+    #  同日在 gemini-3.8-flash 上实测（`vertex/gemini-3.8-flash` 点名）：流式、并行工具
+    #  调用与结果回传、思考签名回放与占位、收图（四象限四色全中）全通。
+    #  ⚠️ 在册的 gemini-4-carbon 本身**没有实测过**：手头这把 key 调它是 403
+    #  （"requires an eligible paid billing account"），只有 countTokens 通。协议层与
+    #  型号无关，但它的 vision / 推理档位 / 窗口都没有实测数字，按纪律一律不声明
+    "vertex": Preset(
+        name="vertex",
+        base_url="https://aiplatform.googleapis.com/v1/publishers/google",
+        models=("gemini-4-carbon",),
+        key_envs=("GOOGLE_API_KEY",),
+        #  GOOGLE_API_KEY 是 Google 多个产品共用的名字（gcloud / Maps / genai）：
+        #  不进子进程密钥剥除名单，理由见 Preset.shared_key_envs
+        shared_key_envs=("GOOGLE_API_KEY",),
+        label="直连 vertex",
+        google_models=(WILDCARD,),
     ),
     "openai": Preset(
         name="openai",
@@ -518,6 +543,8 @@ class Provider:
     headers: tuple[tuple[str, str], ...] = ()
     #  单次请求图片张数上限（0 = 不限）。见 Preset 同名字段
     max_images: int = 0
+    #  说 Google 原生 generateContent 协议的型号（`*` = 整家）。见 gemini.py
+    google_models: tuple[str, ...] = ()
 
     @property
     def wildcard(self) -> bool:
@@ -542,6 +569,8 @@ class Provider:
         """这个型号在这家走哪条 wire protocol。与 responses.Transport.protocol_for
         同一规则（Messages 优先于 Responses，其余 chat）；放在这里是为了不构造
         client 也能回答——config --show 这类展示面不该为了报协议而 import SDK。"""
+        if covers(self.google_models, model):
+            return GOOGLE
         if covers(self.anthropic_models, model):
             return ANTHROPIC
         if covers(self.responses_models, model):
@@ -847,6 +876,14 @@ class Registry:
                     return messages.bedrock_client(p.aws_region, t, headers=headers)
                 return messages.client(p.base_url, p.api_key, t, headers=headers)
 
+        google_factory = None
+        if provider.google_models:
+
+            def google_factory(p: Provider = provider, t: httpx2.Timeout = self._timeout) -> Any:
+                from . import gemini
+
+                return gemini.Client(p.base_url, p.api_key, t, dict(p.headers) or None)
+
         #  snapshot 录制（XIAOYU_SNAPSHOT_RECORD）包在最外侧：录到的
         #  是传输层抹平协议差异之后、内核实际消费的 chunk 面
         from .snapshot import maybe_record
@@ -882,6 +919,8 @@ class Registry:
                 text_tool_models=provider.text_tool_models,
                 signature_models=provider.signature_models,
                 max_output_tokens=self.max_output_tokens,
+                google_models=provider.google_models,
+                google_factory=google_factory,
             )
         )
 
@@ -1308,6 +1347,7 @@ def _make(name: str, config: Config, *, discover: bool = True) -> Provider | Non
             preset.text_tool_models,
             preset.signature_models,
             max_images=preset.max_images,
+            google_models=preset.google_models,
         )
 
     #  通用兜底：XIAOYU_PROVIDER_<NAME>_{BASE_URL,API_KEY,MODELS,PROTOCOL,VISION,TOOLS,SIGNATURES}

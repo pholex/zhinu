@@ -1487,8 +1487,8 @@ class TestBashAndSafety(ToolboxTestCase):
         self.assertEqual(env["LARK_TOKEN"], "t")
 
     def test_shared_key_envs_stay_inheritable(self) -> None:
-        """多产品通用名（shared_key_envs，如 GOOGLE_API_KEY）不剥：gcloud 一类
-        无关命令正当地需要它；同一 preset 的专名（GEMINI_API_KEY）照剥。"""
+        """GOOGLE_API_KEY 是 Google 全家通用名（也是 Vertex 搜索后端的键名），不剥：
+        gcloud 一类无关命令正当地需要它；厂商专名（GEMINI_API_KEY）照剥。"""
         from xiaoyu.tools import _hardened_env, non_inheritable_env_names
 
         names = non_inheritable_env_names()

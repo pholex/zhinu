@@ -160,7 +160,7 @@ def make_deep_research_tools(config: Config, registry: Registry, usage, notify=N
             return "ERROR: Deep Research 已禁用（XIAOYU_ENABLE_DEEP_RESEARCH）。"
         provider = registry.get("gemini")
         if provider is None or not provider.api_key:
-            return "ERROR: 未配置 Gemini 直连（需要 GEMINI_API_KEY 或 GOOGLE_API_KEY）。"
+            return "ERROR: 未配置 Gemini 直连（需要 GEMINI_API_KEY）。"
         try:
             with netproxy.http_client() as client:
                 response = client.request(
