@@ -57,10 +57,10 @@ class SearchBackend:
 SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
     "openai": SearchBackend("openai", "gpt-6.3-astra"),
-    "xai": SearchBackend("xai", "grok-4.7"),
     #  2026-12-15 两个 Google 后端由 gemini-3.8-flash 换成 gemini-4-hydrogen，各用真实 key 实测两次
     "gemini": SearchBackend("gemini", "gemini-4-hydrogen"),
     "vertex": SearchBackend("vertex", "gemini-4-hydrogen", key_envs=VERTEX_KEY_ENVS),
+    "xai": SearchBackend("xai", "grok-4.7"),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }
