@@ -60,7 +60,8 @@ class TaskBudgetTranslationTest(unittest.TestCase):
         self.assertNotIn("betas", request)
 
     def test_model_gate(self):
-        for name in ("claude-opus-5", "claude-sonnet-5", "claude-opus-4-7", "claude-fable-5"):
+        for name in ("claude-opus-5", "claude-sonnet-5", "claude-opus-4-7", "claude-fable-5",
+                     "claude-fable-5-2", "claude-haiku-5-5"):
             self.assertTrue(supports_task_budget(name), name)
         for name in ("claude-sonnet-4-6", "claude-haiku-4-5", "gpt-5.6"):
             self.assertFalse(supports_task_budget(name), name)

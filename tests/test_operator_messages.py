@@ -31,7 +31,8 @@ def roles(request: dict) -> list[str]:
 
 class SupportTest(unittest.TestCase):
     def test_model_gate(self):
-        for name in (OPUS, "claude-opus-4-8", "anthropic/claude-fable-5", "claude-mythos-5"):
+        for name in (OPUS, "claude-opus-4-8", "anthropic/claude-fable-5", "claude-mythos-5",
+                     "claude-fable-5-2", "claude-haiku-5-5"):
             self.assertTrue(supports_mid_system(name), name)
         for name in (SONNET, "claude-opus-4-7", "claude-sonnet-4-6", "gpt-5.6"):
             self.assertFalse(supports_mid_system(name), name)

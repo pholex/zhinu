@@ -44,7 +44,8 @@ def compaction_delta(index: int, content: str) -> SimpleNamespace:
 class SupportTest(unittest.TestCase):
     def test_listed_models_and_unknown(self):
         for name in ("claude-opus-5", "claude-sonnet-4-6", "anthropic/claude-fable-5",
-                     "claude-opus-4-7-20260101", "claude-mythos-5"):
+                     "claude-opus-4-7-20260101", "claude-mythos-5",
+                     "claude-fable-5-2", "claude-haiku-5-5"):
             self.assertTrue(supports_server_compaction(name), name)
         for name in ("claude-haiku-4-5", "claude-sonnet-4-5", "gpt-5.6", ""):
             self.assertFalse(supports_server_compaction(name), name)
