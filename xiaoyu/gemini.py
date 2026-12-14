@@ -1,9 +1,14 @@
 """把 Google 原生的 generateContent 包成 chat completions 的形状（第四只鸭子）。
 
-**为什么必须有这一层**：Vertex AI 快速模式的 key 只认 aiplatform.googleapis.com 上
-的原生接口。2026-12-14 实测：Vertex 的 OpenAI 兼容端点带这把 key 是 400（要项目
-路径）、当 Bearer 是 401（只认 OAuth）；generateContent / streamGenerateContent
-则直接可用。没有这一层，这把 key 就只能搜索、不能对话。
+同一套协议挂在两个主机上，key 互不通用，翻译是同一份（base_url 不同而已）：
+- Gemini API（generativelanguage.googleapis.com/v1beta，GEMINI_API_KEY）
+- Vertex AI 快速模式（aiplatform.googleapis.com/v1/publishers/google，GOOGLE_API_KEY）
+
+**为什么必须有这一层**：Vertex 快速模式的 key 只认原生接口。2026-12-14 实测：Vertex
+的 OpenAI 兼容端点带这把 key 是 400（要项目路径）、当 Bearer 是 401（只认 OAuth）；
+generateContent / streamGenerateContent 则直接可用。Gemini API 那边原先走官方的
+OpenAI 兼容端点，思考签名要从 tool_calls[].extra_content 里绕一道；走原生之后签名是
+part 上的一等字段，两个主机共用一份实现与一份实测。
 
 **为什么不动内核**：与 responses.py、messages.py 同一套路——外面看是
 chat completions，里面说 generateContent。翻译发生在发出去的那一刻，历史仍是
@@ -11,7 +16,8 @@ chat-completions 形态，压缩 / 落盘 / resume / 跨协议切模型全部照
 
 **不走 SDK**：协议面只有两个 POST，用内核已有的 HTTP 栈直接发，不为它加依赖。
 
-**思考签名**（2026-12-14 在 gemini-3.8-flash 上逐条实测）：
+**思考签名**（2026-12-14 在 Vertex 的 gemini-3.8-flash 上逐条实测，同日在 Gemini API 的
+gemini-4-carbon 上复测真签名回放与占位两条）：
 - 工具调用的 part 带 `thoughtSignature`，并行调用只有第一路有；重放时缺了
   当前轮直接 400。签名走 `_reasoning` 私有键（与 thinking 回传同一条管线）存下来，
   按调用 id 对回去，只回给产出它的同一路由（provider + model）。
@@ -57,8 +63,8 @@ PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator"
 SIGNATURE_ITEM = "thought_signature"
 
 #  chat 的推理档位 → thinkingLevel。接口的枚举没有 none（实测 400）；none 落到 low
-#  而不是枚举里更低的 minimal——gemini-3.8-flash 实测不认 minimal（400），low 是实测
-#  收得下的最低档。各型号实际认哪几档由 providers 的 effort_levels 按实测钳制
+#  而不是枚举里更低的 minimal——gemini-3.8-flash 与 gemini-4-carbon 实测都不认 minimal
+#  （400），low 是实测收得下的最低档。各型号实际认哪几档由 providers 的 effort_levels 按实测钳制
 _THINKING_LEVELS = {
     "none": "low", "minimal": "minimal", "low": "low", "medium": "medium",
     "high": "high", "xhigh": "xhigh", "max": "max",
@@ -73,7 +79,7 @@ _BLOCKED_REASONS = frozenset({
 _RETRYABLE_REASONS = frozenset({"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "OTHER"})
 
 
-class VertexError(Exception):
+class GeminiError(Exception):
     """非 200 响应。带 `.status_code` / `.response` / `.body`：errors.classify 按这些
     鸭子属性分类（限流、额度、鉴权、超限…），不需要认识这个类。"""
 
@@ -368,7 +374,7 @@ def _finish(reason: Any) -> None:
     if reason in _BLOCKED_REASONS:
         raise ContentFiltered(f"Google 拒绝了这次请求：{reason}")
     if reason in _RETRYABLE_REASONS:
-        raise StreamFailed(f"Vertex 这一轮生成作废（finishReason={reason}）")
+        raise StreamFailed(f"Google 这一轮生成作废（finishReason={reason}）")
 
 
 def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
@@ -387,7 +393,7 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
         if reason := _blocked(body):
             raise ContentFiltered(f"Google 拒绝了这次请求：{reason}")
         if isinstance(error := body.get("error"), dict):
-            raise StreamFailed(f"Vertex 流中途报错：{error.get('message') or error}")
+            raise StreamFailed(f"Google 流中途报错：{error.get('message') or error}")
         candidate = _candidate(body)
         for part in _parts(candidate):
             if part.get("thought"):
@@ -407,7 +413,7 @@ def stream_chunks(events: Iterator[Any]) -> Iterator[Chunk]:
             if reason == "MAX_TOKENS":
                 yield Chunk(choices=[Choice(Delta(), finish_reason="length")])
     if not finished:
-        raise StreamFailed("Vertex stream ended before finishReason")
+        raise StreamFailed("Google stream ended before finishReason")
     #  usage 收尾 chunk：choices 留空，与 OpenAI chat 流最后那个纯 usage chunk 同形
     yield Chunk(usage=usage or Usage(reported=False))
 
@@ -461,7 +467,7 @@ class _EventStream:
             try:
                 yield json.loads(payload)
             except ValueError as exc:
-                raise StreamFailed("Vertex 流里出现了无法解析的事件") from exc
+                raise StreamFailed("Google 流里出现了无法解析的事件") from exc
 
     def close(self) -> None:
         try:
@@ -470,7 +476,7 @@ class _EventStream:
             self._http.close()
 
 
-def _error(response: httpx2.Response) -> VertexError:
+def _error(response: httpx2.Response) -> GeminiError:
     try:
         body = response.json()
     except ValueError:
@@ -478,11 +484,11 @@ def _error(response: httpx2.Response) -> VertexError:
     #  错误正文有时是数组包着的 [{"error": …}]（实测 403 如此），有时是裸对象
     if isinstance(body, list) and body:
         body = body[0]
-    return VertexError(response, body)
+    return GeminiError(response, body)
 
 
 class Client:
-    """Vertex 原生接口的最小 client：一个同步 POST，一个流式 POST。
+    """Google 原生接口的最小 client：一个同步 POST，一个流式 POST。
 
     每次请求新建 HTTP client、用完关闭（流式的由 _EventStream.close 关）；固定服务
     端点不跟重定向——带 key 的请求头不该被转发到别的主机。重试不在这一层做，
@@ -515,7 +521,7 @@ class Client:
             try:
                 body = response.json()
             except ValueError as exc:
-                raise StreamFailed("Vertex 返回了无法解析的响应") from exc
+                raise StreamFailed("Google 返回了无法解析的响应") from exc
         return body if isinstance(body, dict) else {}
 
     def stream(self, model: str, request: dict[str, Any]) -> _EventStream:

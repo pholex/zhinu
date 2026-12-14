@@ -44,7 +44,7 @@ from .errors import StreamFailed
 CHAT = "chat"
 RESPONSES = "responses"
 ANTHROPIC = "anthropic"
-#  Google 原生 generateContent（见 vertex.py）
+#  Google 原生 generateContent（见 gemini.py）
 GOOGLE = "google"
 
 #  输出 token 上限的默认值。Messages 协议 max_tokens 必填（chat / Responses 可省，
@@ -893,9 +893,9 @@ class _Completions:
         if self._speaks_google(model):
             #  同样不能先 strip_private：思考签名存在 `_reasoning` 里，to_request 要消费。
             #  净化是结构性的——请求体逐字段重建，认不得的参数与私有键都没有出口
-            from . import vertex
+            from . import gemini
 
-            return vertex.create(
+            return gemini.create(
                 self._google_client(), model, messages, tools, stream, extra, self._provider
             )
         if self._speaks_anthropic(model):
