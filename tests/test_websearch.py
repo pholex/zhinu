@@ -535,7 +535,7 @@ class TestGeminiSearch(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.config = _config("gemini")
         self.usage = Usage()
-        registry = Registry([Provider("gemini", self.BASE, "test-gemini-key", ("gemini-3.8-flash",))])
+        registry = Registry([Provider("gemini", self.BASE, "test-gemini-key", ("gemini-4-hydrogen",))])
         return make_web_search_tool(self.config, registry, self.usage, NullSink())
 
     @staticmethod
@@ -552,7 +552,7 @@ class TestGeminiSearch(unittest.TestCase):
             "annotations": [{"type": "url_citation", "url": url, "title": title,
                              "start_index": 0, "end_index": 2} for url, title in annotations],
         }]})
-        return {"id": "i1", "object": "interaction", "status": status, "model": "gemini-3.8-flash", "steps": steps,
+        return {"id": "i1", "object": "interaction", "status": status, "model": "gemini-4-hydrogen", "steps": steps,
                 "usage": usage if usage is not None else
                 {"total_input_tokens": 120, "total_output_tokens": 30, "total_thought_tokens": 10, "total_tokens": 160}}
 
@@ -569,18 +569,18 @@ class TestGeminiSearch(unittest.TestCase):
         self.assertNotIn("Authorization", request.headers)
         self.assertEqual(request.headers["Api-Revision"], "2026-05-20")
         sent = json.loads(request.content)
-        self.assertEqual(sent["model"], "gemini-3.8-flash")
+        self.assertEqual(sent["model"], "gemini-4-hydrogen")
         self.assertEqual(sent["input"], "最新稳定版是多少")
         self.assertEqual(sent["tools"], [{"type": "google_search"}])
         #  一次性调用：不在服务端留存
         self.assertIs(sent["store"], False)
         self.assertIn("当前日期", sent["system_instruction"])
-        self.assertEqual(out, "[联网搜索结论 · 由 gemini-3.8-flash 服务端搜索得出，时效信息以此为准]\n"
+        self.assertEqual(out, "[联网搜索结论 · 由 gemini-4-hydrogen 服务端搜索得出，时效信息以此为准]\n"
                               "结论正文\n来源：\n- https://a.example/1\n- https://b.example/2")
         self.assertNotIn("思考", out)
         self.assertNotIn("建议", out)
         #  思考 token 并入输出
-        entry = self.usage.by_model["gemini/gemini-3.8-flash"]
+        entry = self.usage.by_model["gemini/gemini-4-hydrogen"]
         self.assertEqual((entry.prompt_tokens, entry.completion_tokens), (120, 40))
 
     def test_uncited_results_are_the_fallback_sources(self):
@@ -596,7 +596,7 @@ class TestGeminiSearch(unittest.TestCase):
         out = tool.handler(query="q")
         self.assertIn("未完成", out)
         self.assertNotIn("结论正文", out)
-        self.assertEqual(self.usage.by_model["gemini/gemini-3.8-flash"].prompt_tokens, 360)
+        self.assertEqual(self.usage.by_model["gemini/gemini-4-hydrogen"].prompt_tokens, 360)
 
     def test_bad_shapes_never_raise(self):
         tool = self.tool([[1], {"status": "completed", "steps": "x", "usage": []},
@@ -637,8 +637,8 @@ class TestGeminiSearch(unittest.TestCase):
         self.assertIn("GEMINI_API_KEY", tool.handler(query="q"))
         registry = Registry([Provider("gemini", self.BASE, "test-gemini-key", ("m",))])
         config = _config("xai")
-        self.assertIn("已切换搜索后端：gemini（gemini-3.8-flash）", search_command(config, registry, "gemini"))
-        self.assertIn("gemini · gemini-3.8-flash · 已配置", search_command(config, registry, ""))
+        self.assertIn("已切换搜索后端：gemini（gemini-4-hydrogen）", search_command(config, registry, "gemini"))
+        self.assertIn("gemini · gemini-4-hydrogen · 已配置", search_command(config, registry, ""))
 
 
 class TestVertexSearch(unittest.TestCase):
@@ -703,18 +703,18 @@ class TestVertexSearch(unittest.TestCase):
         out = tool.handler(query="最新稳定版是多少")
         request = self.requests[0]
         self.assertEqual(str(request.url), "https://aiplatform.googleapis.com/v1/publishers/google/models/"
-                                           "gemini-3.8-flash:generateContent")
+                                           "gemini-4-hydrogen:generateContent")
         self.assertEqual(request.headers["x-goog-api-key"], "test-vertex-key")
         self.assertNotIn("Authorization", request.headers)
         sent = json.loads(request.content)
         self.assertEqual(sent["contents"], [{"role": "user", "parts": [{"text": "最新稳定版是多少"}]}])
         self.assertEqual(sent["tools"], [{"googleSearch": {}}])
         self.assertIn("当前日期", sent["systemInstruction"]["parts"][0]["text"])
-        self.assertEqual(out, "[联网搜索结论 · 由 gemini-3.8-flash 服务端搜索得出，时效信息以此为准]\n"
+        self.assertEqual(out, "[联网搜索结论 · 由 gemini-4-hydrogen 服务端搜索得出，时效信息以此为准]\n"
                               f"结论正文\n来源：\n- a.example：{redirect}1\n- b.example：{redirect}2")
         self.assertNotIn("建议", out)
         #  思考 token 单列、不含在 candidates 里（实测 42 + 149 + 295 = 486），并入输出
-        entry = self.usage.by_model["vertex/gemini-3.8-flash"]
+        entry = self.usage.by_model["vertex/gemini-4-hydrogen"]
         self.assertEqual((entry.prompt_tokens, entry.completion_tokens), (42, 444))
 
     def test_sources_are_capped(self):
@@ -730,7 +730,7 @@ class TestVertexSearch(unittest.TestCase):
         self.assertTrue(out.startswith("ERROR:"))
         self.assertIn("未完成", out)
         self.assertNotIn("结论正文", out)
-        self.assertEqual(self.usage.by_model["vertex/gemini-3.8-flash"].prompt_tokens, 126)
+        self.assertEqual(self.usage.by_model["vertex/gemini-4-hydrogen"].prompt_tokens, 126)
 
     def test_bad_shapes_never_raise(self):
         tool = self.tool([[1], {"candidates": "x", "usageMetadata": []},
@@ -765,7 +765,7 @@ class TestVertexSearch(unittest.TestCase):
         out = search_command(config, _registry(), "vertex")
         self.assertIn("需要 GOOGLE_API_KEY", out)
         self.assertEqual(config.search_provider, "xai")
-        self.assertIn("vertex · gemini-3.8-flash · 未配置", search_command(config, _registry(), ""))
+        self.assertIn("vertex · gemini-4-hydrogen · 未配置", search_command(config, _registry(), ""))
         self.key = "test-vertex-key"
         self.assertIn("已切换搜索后端：vertex", search_command(config, _registry(), "vertex"))
         self.assertEqual(self.requests, [])

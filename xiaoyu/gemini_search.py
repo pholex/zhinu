@@ -10,7 +10,8 @@ Interactions API 上。所以搜索单独发一次原生请求，主对话协议
 响应形态（官方文档，Api-Revision 2026-05-20）：顶层 `status` / `steps` / `usage`；
 `steps` 里 `google_search_call` 是搜索调用，`google_search_result` 是结果，
 `model_output.content[]` 的 text 项带正文与 `url_citation` 注解。
-⚠️ 字段全部防御式读取：这份形态取自文档而非本机实测，实测后如有出入再订正。
+字段全部防御式读取。2026-12-14 / 12-15 用真实 key 实测（gemini-3.8-flash、gemini-4-hydrogen）：
+正文、来源与用量都按这份形态解析出来，未见出入。
 """
 
 from __future__ import annotations

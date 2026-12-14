@@ -15,9 +15,9 @@
   bedrock/openai.gpt-6-luna 走 Responses——搜索模型自己搜、自己写带来源的结论。
   DeepSeek 的 Responses 接口忽略内置搜索，搜索必须单独走 /anthropic；不改变主对话的
   协议。2026-10-03 实测返回服务端搜索调用与结果块。
-  gemini/gemini-3.8-flash 同理单独走原生 Interactions API 的 google_search（见
+  gemini/gemini-4-hydrogen 同理单独走原生 Interactions API 的 google_search（见
   gemini_search.py）：主对话用的 OpenAI 兼容端点没有承诺内置搜索。
-  vertex/gemini-3.8-flash 用 Vertex 快速模式的 key（GOOGLE_API_KEY）走 generateContent 的
+  vertex/gemini-4-hydrogen 用 Vertex 快速模式的 key（GOOGLE_API_KEY）走 generateContent 的
   googleSearch（见 vertex_search.py）；搜索自己找这把 key，不依赖主对话的 vertex provider。
 - **裸检索**（kind="raw"）：deepseek-search 直接调 DeepSeek 的 /v1/tools/search，拿回
   结构化结果列表（标题 / URL / 日期 / 片段），不经任何模型；结论由主模型自己从结果里
@@ -58,8 +58,9 @@ SEARCH_BACKENDS: dict[str, SearchBackend] = {
     "deepseek": SearchBackend("deepseek", "deepseek-flash"),
     "openai": SearchBackend("openai", "gpt-6.3-astra"),
     "xai": SearchBackend("xai", "grok-4.7"),
-    "gemini": SearchBackend("gemini", "gemini-3.8-flash"),
-    "vertex": SearchBackend("vertex", "gemini-3.8-flash", key_envs=VERTEX_KEY_ENVS),
+    #  2026-12-15 两个 Google 后端由 gemini-3.8-flash 换成 gemini-4-hydrogen，各用真实 key 实测两次
+    "gemini": SearchBackend("gemini", "gemini-4-hydrogen"),
+    "vertex": SearchBackend("vertex", "gemini-4-hydrogen", key_envs=VERTEX_KEY_ENVS),
     "bedrock": SearchBackend("bedrock", "openai.gpt-6-luna"),
     "deepseek-search": SearchBackend("deepseek", "v1/tools/search", kind="raw"),
 }

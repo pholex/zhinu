@@ -9,6 +9,7 @@ generativelanguage.googleapis.com 上是 403；Vertex 上也没有 Interactions 
 key 放 `x-goog-api-key` 头。2026-12-14 用真实 key 实测：gemini-3.8-flash 返回
 `groundingMetadata`（webSearchQueries / groundingChunks / searchEntryPoint），
 `usageMetadata` 里思考 token 单列在 thoughtsTokenCount、不含在 candidatesTokenCount 内。
+2026-12-15 搜索型号换成 gemini-4-hydrogen，同一把 key 复测两次都返回带来源的结论。
 
 ⚠️ 来源地址是 vertexaisearch.cloud.google.com 的跳转链接，不是原始网址；每条只附带
 站点域名，所以来源按「域名：跳转链接」列出。
