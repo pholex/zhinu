@@ -49,7 +49,8 @@ CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("kimi-k3", 1_048_576),  # k3 / k3.1-pro（现役直连）均 1M，前缀覆盖
     ("qwen3.8-max", 1_000_000),
     ("ergo-", 1_000_000),  # Bedrock 上的 Amazon Ergo-1.0（官方模型卡：1M 窗口、128K 输出）
-    #  海外直连（前缀按序匹配：haiku 的 200K 例外必须排在通配 claude- 之前）
+    #  海外直连（前缀按序匹配：haiku 4.5 及更早的 200K 例外必须排在通配 claude- 之前）
+    ("claude-haiku-5", 1_000_000),  # haiku-5-5 官方 1M；须排在下一行的 200K 例外之前
     ("claude-haiku", 200_000),
     ("claude-", 1_000_000),  # opus-5 / sonnet-5 / fable-5 均 1M（官方文档 2026-08）
     ("gpt-5", 400_000),  # GPT-5 系官方数值

@@ -106,19 +106,19 @@ COMPACTION_MIN_TRIGGER = 50_000
 _COMPACTION_MODELS = (
     "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
     "claude-sonnet-4-6", "claude-sonnet-5",
-    "claude-fable-5", "claude-mythos",
+    "claude-fable-5", "claude-mythos", "claude-haiku-5",
 )
 
 
 #  任务预算（beta）：服务端在生成过程中给模型注入倒计时标记（只模型可见），
 #  内核私有键 TASK_BUDGET_KEY {total, remaining?} → output_config.task_budget。
-#  官方下限 20k；支持型号 Opus 5 / 4.8 / 4.7 / Fable / Mythos / Sonnet 5
+#  官方下限 20k；支持型号 Opus 5 / 4.8 / 4.7 / Fable / Mythos / Sonnet 5 / Haiku 5.5
 TASK_BUDGET_KEY = "_task_budget"
 TASK_BUDGET_BETA = "task-budgets-2026-03-13"
 TASK_BUDGET_MIN = 20_000
 _TASK_BUDGET_MODELS = (
     "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
-    "claude-fable-5", "claude-mythos", "claude-sonnet-5",
+    "claude-fable-5", "claude-mythos", "claude-sonnet-5", "claude-haiku-5",
 )
 
 
@@ -127,9 +127,11 @@ def supports_task_budget(model: str) -> bool:
     return any(bare.startswith(name) for name in _TASK_BUDGET_MODELS)
 
 
-#  认会话中 `role: system` 的型号（官方：Opus 5 / Opus 4.8 / Fable 5 / Mythos；
+#  认会话中 `role: system` 的型号（官方：Opus 5 / Opus 4.8 / Fable 5 / Mythos / Haiku 5.5；
 #  Sonnet 5 与 4.7 以下不认，发了是 400）。保守：不在清单一律当 user 发
-_MID_SYSTEM_MODELS = ("claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos")
+_MID_SYSTEM_MODELS = (
+    "claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-mythos", "claude-haiku-5",
+)
 
 
 def supports_mid_system(model: str) -> bool:

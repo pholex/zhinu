@@ -148,7 +148,7 @@ class OpenAIWebSearchSnapshot(unittest.TestCase):
                     http_client=httpx2.Client(transport=httpx2.MockTransport(respond))) as client:
             registry = Registry.for_client(client, name="openai")
             result = make_web_search_tool(config, registry, Usage(), NullSink()).handler(query="tomllib")
-        self.assertEqual(result, "[联网搜索结论 · 由 gpt-6.2-astra 服务端搜索得出，时效信息以此为准]\n"
+        self.assertEqual(result, "[联网搜索结论 · 由 gpt-6.3-astra 服务端搜索得出，时效信息以此为准]\n"
                                  f"tomllib\n来源：\n- {url}")
 
 

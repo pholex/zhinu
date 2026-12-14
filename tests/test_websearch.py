@@ -138,15 +138,15 @@ class TestWebSearchTool(unittest.TestCase):
         self.assertIn("已切换", search_command(config, registry, "openai"))
         self.assertTrue(tool.available())
         self.assertEqual(tool.handler(query="问题"),
-                         "[联网搜索结论 · 由 gpt-6.2-astra 服务端搜索得出，时效信息以此为准]\n"
+                         "[联网搜索结论 · 由 gpt-6.3-astra 服务端搜索得出，时效信息以此为准]\n"
                          "查证结果\n来源：\n- https://example.org")
         request = registry.client("openai").responses.create.last_request
         self.assertEqual(request["input"], "问题")
-        self.assertEqual(request["model"], "gpt-6.2-astra")
+        self.assertEqual(request["model"], "gpt-6.3-astra")
         self.assertEqual(request["tools"], [{"type": "web_search"}])
         self.assertEqual(request["tool_choice"], "required")
         self.assertIs(request["store"], False)
-        self.assertIn("openai/gpt-6.2-astra", usage.by_model)
+        self.assertIn("openai/gpt-6.3-astra", usage.by_model)
         response.output = response.output[1:]
         self.assertTrue(tool.handler(query="问题").startswith("ERROR:"))
 

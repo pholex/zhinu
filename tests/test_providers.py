@@ -504,6 +504,13 @@ class TestOrderAndKeys(ProviderTestCase):
         self.assertEqual([p.name for p in registry.providers], ["anthropic", "openai"])
         self.assertEqual(registry.resolve("gpt-6.2-sol").provider, "openai")
         self.assertEqual(registry.resolve("claude-opus-5-5").provider, "anthropic")
+        for model in ("claude-fable-5-2", "claude-haiku-5-5", "gpt-6.3-astra"):
+            self.assertIn(model, [m for p in registry.providers for m in p.models])
+        #  排序即展示顺序：按能力从高到低
+        self.assertEqual(
+            providers.PRESETS["anthropic"].models,
+            ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+        )
 
     def test_openai_client_speaks_responses_protocol(self) -> None:
         """openai 直连必须说 Responses：gpt-5.6 线在 chat completions 上带 tools
@@ -911,6 +918,9 @@ class TestBedrock(ProviderTestCase):
         ):
             self.assertEqual(context_window(name), 1_000_000, name)
         self.assertEqual(context_window("global.anthropic.claude-haiku-4-5-20251001-v1:0"), 200_000)
+        #  haiku 5.5 起是 1M，不能被上一代的 200K 例外吞掉
+        self.assertEqual(context_window("claude-haiku-5-5"), 1_000_000)
+        self.assertEqual(context_window("claude-fable-5-2"), 1_000_000)
         #  别家在 Bedrock 上的 id 不受影响（表里本就没有它们，仍是兜底）；带 anthropic
         #  字样的非 Bedrock 名字也不误剥
         self.assertEqual(context_window("deepseek.v3.2"), FALLBACK_CONTEXT_LIMIT)
@@ -945,9 +955,10 @@ class TestEffortPerModel(ProviderTestCase):
     def test_gpt_6_line_drops_minimal_and_only_luna_keeps_none(self) -> None:
         """实测：三兄弟都不认 minimal，astra 与 6.2-sol 还不认 none——都就近落到 low。"""
         pick = lambda model, wanted: providers.effort_for("openai", model, wanted, self.ORDER)  # noqa: E731
-        for model in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"):
+        for model in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"):
             self.assertEqual(pick(model, "minimal"), "low")
             self.assertEqual(pick(model, "max"), "max")
+        self.assertEqual(pick("gpt-6.3-astra", "none"), "low")
         self.assertEqual(pick("gpt-6.2-astra", "none"), "low")
         self.assertEqual(pick("gpt-6.2-sol", "none"), "low")
         self.assertEqual(pick("gpt-6-luna", "none"), "none")

@@ -219,8 +219,9 @@ class Preset:
 #  （DeepSeek 自己就把 deepseek-chat / deepseek-reasoner 淘汰掉了，旧名字现在是错的）。
 #  补一家 = 加一行；在此之前，未内置的厂商走下面的通用 env 兜底。
 #
-#  ⚠️ 名额纪律（2026-08-13 定）：直连内置总量 ≤16 个 model，单家 ≤3 个
-#  （同代 family 如 gpt-6 三兄弟是上限情形），绝大多数厂商只留最新旗舰 1-2 个，
+#  ⚠️ 名额纪律（2026-08-13 定）：直连内置总量 ≤20 个 model（原为 16，2026-12-14 放宽），单家 ≤3 个
+#  （2026-12-14 放宽：openai 与 anthropic 两家各 ≤5 个，新旧代可并存一段时间），
+#  绝大多数厂商只留最新旗舰 1-2 个，
 #  **滚动替换而非累积**——新旗舰入册、旧型号下架（下架 ≠ 不能用，网关通配仍转发，
 #  见 anthropic 条目里 haiku 的先例）。小名额是逐型号实测纪律成立的前提：
 #  每个在册型号的协议选边 / vision / reasoning 回传都要有实测数字，500 家的
@@ -329,10 +330,13 @@ PRESETS: dict[str, Preset] = {
     "anthropic": Preset(
         name="anthropic",
         base_url="https://api.anthropic.com/v1",
-        #  只留旗舰与主力两档。claude-haiku-4-5 官方仍在售，但我们不用它（上一代小杯，
-        #  便宜档已由 deepseek-flash 覆盖）——不内置不等于不能用：
-        #  网关通配仍能转发，config.CONTEXT_WINDOWS 里的 haiku 200K 例外因此保留
-        models=("claude-opus-5-5", "claude-sonnet-5-5"),
+        #  2026-12-14：四档齐备，按能力从高到低排（fable / opus / sonnet / haiku），本家名额
+        #  放宽到 5 个（见上）。fable-5-2 与 haiku-5-5 的规格取自官方文档（均 1M 窗口、
+        #  low~max 五档 effort、thinking 默认开——本层从不发 thinking 参数，正好兼容）；
+        #  ⚠️ 这两个型号本机尚未逐项实测（tool_use / 收图），实测后如有出入再订正。
+        #  上一代 claude-haiku-4-5 不内置（不等于不能用：网关通配仍能转发），
+        #  config.CONTEXT_WINDOWS 里它的 200K 例外因此保留
+        models=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
         key_envs=("ANTHROPIC_API_KEY",),
         label="直连 anthropic",
         #  2026-09-29 换代 5 → 5.5（滚动替换），实测两个型号 tool_use / 收图（纯绿）均通。
@@ -382,7 +386,11 @@ PRESETS: dict[str, Preset] = {
         #  2026-11-09：sol 升级为 6.1，沿用原有协议与推理档位配置。
         #  2026-11-25：astra / sol 升级为 6.2。实测 Responses 上 tool_call、收图（红/绿）均通；
         #  6.2-sol 不再认 none（与 astra 同，只认 low~max），档位表随之收窄
-        models=("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
+        #  2026-12-14：加入 gpt-6.3-astra，6.2-astra 保留（本家名额放宽到 5 个，见上），
+        #  联网搜索后端同日换到 6.3。官方迁移说明：从 6.2-astra 只换型号名，
+        #  Responses 上的工具与 reasoning effort 设置照旧，故协议 / 档位沿用 6.2-astra；
+        #  ⚠️ 本机尚未逐档实测，实测后如有出入再订正
+        models=("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
         key_envs=("OPENAI_API_KEY",),
         label="直连 openai",
         #  ⚠️ 必须走 Responses：5.6 起（含 6 线）在 /v1/chat/completions 上带 tools 直接 400
@@ -394,6 +402,7 @@ PRESETS: dict[str, Preset] = {
         #  astra 还不认 none（官方迁移指南：astra 用 low 代替 none）；low~max 全认。
         #  只有 luna 认 none（6.2-sol 起不认，见上）
         effort_levels=(
+            ("gpt-6.3-astra", ("low", "medium", "high", "xhigh", "max")),
             ("gpt-6.2-astra", ("low", "medium", "high", "xhigh", "max")),
             ("gpt-6.2-sol", ("low", "medium", "high", "xhigh", "max")),
             ("gpt-6-luna", ("none", "low", "medium", "high", "xhigh", "max")),
