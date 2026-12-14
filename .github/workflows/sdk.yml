@@ -23,7 +23,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[sdk,serve]"
       - run: python -m pip install httpx==0.28.1
-      - run: python -m pip install -e "packages/xiaoyu-agent-sdk[telemetry]" opentelemetry-sdk==1.45.2
+      # opentelemetry-sdk 不另钉：它精确依赖同号的 api，版本由 telemetry extra 那一处钉死；
+      # 这里再写一遍，升级 PR 只改得到 pyproject，两处一错位就解析不了。
+      - run: python -m pip install -e "packages/xiaoyu-agent-sdk[telemetry]" opentelemetry-sdk
       - run: python -m pip install mypy==2.3.1
       - run: python -m pip check
       - run: python -m mypy --follow-imports=silent packages/xiaoyu-agent-sdk/src examples/sdk

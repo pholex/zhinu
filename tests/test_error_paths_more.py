@@ -167,7 +167,11 @@ class BareTransportErrorTest(unittest.TestCase):
             ):
                 seen.append(event.type)
         self.assertEqual(seen, ["message_start"])
-        self.assertIsInstance(caught.exception, httpx2.TransportError)
+        #  SDK 把流内断线包成自己的连接错误还是放裸的传输异常，随版本变；
+        #  契约是下面的分类，不是异常的外皮
+        self.assertIsInstance(
+            caught.exception, (httpx2.TransportError, anthropic.APIConnectionError)
+        )
         self.assertEqual(classify(caught.exception).kind, "transient")
 
 
