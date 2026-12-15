@@ -274,6 +274,33 @@ class RunOnceTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run_once(StubAgent(exc=RuntimeError("x")), "干活", "text")
 
+    def test_text_server_rejection_reports_cleanly_instead_of_traceback(self) -> None:
+        """服务端用状态码回绝的不是本程序的故障：打一行原因与该怎么办，不往外抛。"""
+
+        class Rejected(Exception):
+            status_code = 403
+
+        message = "Error code: 403 - Access requires an eligible paid billing account in a supported region"
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run_once(StubAgent(exc=Rejected(message)), "干活", "text")
+        self.assertEqual(code, 1)
+        self.assertIn("请求失败：Rejected: " + message, err.getvalue())
+        self.assertIn("没有这个型号的使用资格", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertNotIn("请求失败", out.getvalue())
+        self.assertIn("次模型调用", out.getvalue())
+
+    def test_text_server_rejection_without_a_known_cause_adds_no_hint(self) -> None:
+        class Overloaded(Exception):
+            status_code = 529
+
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = run_once(StubAgent(exc=Overloaded("overloaded")), "干活", "text")
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue().strip(), "[请求失败：Overloaded: overloaded]")
+
     def test_text_refusal_reports_cleanly_instead_of_traceback(self) -> None:
         """服务端拒答不是故障：text 模式说清原因、退出码 1，不往外抛。"""
         logged: list[str] = []

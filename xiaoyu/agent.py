@@ -56,7 +56,7 @@ from .compaction import (
     plan_from_history,
 )
 from .config import EFFORT_LEVELS, Config, project_levels
-from .errors import Interrupted, classify, ip_restricted
+from .errors import Interrupted, classify, ip_restricted, not_entitled
 from .streaming import check_deadline, iter_stream, stream_scope
 from .providers import Registry, Route, UnknownModel, first_chunk_timeout, request_timeout
 from .permissions import Permissions, call_identity
@@ -5077,6 +5077,8 @@ class Agent:
                     reason = "empty"
                 elif ip_restricted(last_error):
                     reason = "ip_restricted"
+                elif not_entitled(last_error):
+                    reason = "not_entitled"
                 else:
                     reason = classify(last_error).kind
                 self.emit(

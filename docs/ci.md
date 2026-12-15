@@ -39,7 +39,7 @@ runner 本身是一次性的隔离机器，所以 CI 里用 `--yolo` 是合理�
 
 | 格式 | 输出 | CI 里 |
 |---|---|---|
-| `text` | 明文；出异常直接抛 traceback | 只适合看日志 |
+| `text` | 明文；服务端回绝请求（鉴权、额度、限流等）时在 stderr 打一行原因、退出码 1，程序自身的异常仍抛 traceback | 只适合看日志 |
 | `json` | 末尾一个对象：`result` / `usage` / `model` / `session_log`，出错时带 `error`。还没开跑就失败（没配 provider、会话找不到、schema 不合法）时同样给一个对象，只有 `result`（空串）与 `error` | **推荐** |
 | `stream-json` | 每个事件一行 JSON，末行 `kind=result` | 要实时转发进度时用 |
 

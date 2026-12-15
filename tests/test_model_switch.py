@@ -58,6 +58,14 @@ class ModelSwitchTest(AgentTestCase):
                 ),
                 "ip_restricted", "IP 白名单",
             ),
+            #  2026-12-15 Vertex 实测的资格拒绝：同理单列
+            (
+                openai.PermissionDeniedError(
+                    "Error code: 403 - Access requires an eligible paid billing account in a supported region",
+                    response=_response(403), body=None,
+                ),
+                "not_entitled", "没有该型号的使用资格",
+            ),
         ]
         for error, reason, label in cases:
             with self.subTest(reason=reason):
