@@ -1,7 +1,7 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
-宽终端是圆角框分栏：标题嵌在上边框，左栏欢迎语 +
-吉祥物 + 标语，右栏上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
+宽终端是圆角框分栏：标题嵌在上边框，左栏展示图形和标语，
+右栏展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
 块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
 不干扰管道输出。
 
@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import shutil
 from functools import partial
@@ -115,16 +114,9 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
     def divider(text: str) -> str:
         return ui.color256(_banner_color("banner.divider"), text)
 
-    try:
-        user = getpass.getuser()
-    except Exception:  # noqa: BLE001 - 拿不到用户名就不带名字
-        user = ""
-
     #  每行一个 (文本, 上色函数, 是否居中)
     blank = ("", None, False)
     left = [
-        blank,
-        (f"欢迎回来，{user}！" if user else "欢迎回来！", ui.heading, True),
         blank,
         *mascot,
         blank,
@@ -135,7 +127,6 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
     if _vis(commands) > right_w:
         commands = "回车执行  /help 帮助  /exit 退出"
     right = [
-        blank,
         ("上手提示", heading, False),
         (commands, None, False),
         ("把项目规范写进仓库的 AGENTS.md", None, False),
@@ -146,7 +137,6 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
         blank,
         ("工作目录", heading, False),
         (_tilde(workspace), None, False),
-        blank,
     ]
 
     title = f" 小羽 · Xiaoyu v{__version__} "
