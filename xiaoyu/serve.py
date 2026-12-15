@@ -1022,6 +1022,8 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         from fastapi.responses import StreamingResponse, JSONResponse, Response
     except ImportError as exc:  # pragma: no cover - 缺包路径在 CLI 侧有提示
         raise ServeUnavailable(str(exc)) from exc
+    #  响应模型依赖 pydantic，随 [serve] 才有，所以跟在 fastapi 之后 import
+    from . import serve_models as shape
 
     sessions: dict[str, _Session] = {}
     fleet_claims: dict[str, _Session] = {}
@@ -1255,6 +1257,15 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             )
         ),
     )
+
+    #  /openapi.json 与 --print-openapi 都走 app.openapi()：在这一处把响应 schema
+    #  收成纯引用（见 serve_models.tidy_openapi），两个出口拿到的是同一份
+    generate_openapi = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        return shape.tidy_openapi(generate_openapi())
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
     @app.exception_handler(Exception)
     async def unhandled(_request: Any, exc: Exception) -> Any:
@@ -2329,6 +2340,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["system"],
         dependencies=guard,
         operation_id="diagnostics",
+        responses=shape.ok(shape.DiagnosticsResponse),
     )
     async def diagnostics_report() -> dict[str, Any]:
         #  与 /health 不同：这里有 token 门——进程仪表是运维视角的数据，只给持令牌者
@@ -2336,7 +2348,8 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         body["uptime_s"] = body["process"].pop("uptime_s")
         return body
 
-    @app.get("/health", summary="存活探针", tags=["system"], operation_id="health")
+    @app.get("/health", summary="存活探针", tags=["system"], operation_id="health",
+             responses={200: {"model": shape.HealthResponse}})
     async def health(
         authorization: str = Header(default=""),
         x_xiaoyu_token: str = Header(default=""),
@@ -2384,6 +2397,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["agent"],
         dependencies=guard,
         operation_id="create_agent",
+        responses=shape.ok(shape.Agent),
         description=(
             "把 model / mode / effort / append_system_prompt / approval / sandbox / budget / pricing "
             "打包成一个可引用的对象；POST /session 用 agent 字段引用它。"
@@ -2411,7 +2425,8 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             raise HTTPException(status_code=400, detail=str(exc)) from None
         return public_agent(record)
 
-    @app.get("/agent", summary="列出 agent", tags=["agent"], dependencies=guard, operation_id="list_agents")
+    @app.get("/agent", summary="列出 agent", tags=["agent"], dependencies=guard, operation_id="list_agents",
+             responses=shape.ok(shape.AgentList))
     async def agent_list() -> dict[str, Any]:
         return {"agents": [public_agent(item) for item in agents.list()]}
 
@@ -2421,6 +2436,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["agent"],
         dependencies=guard,
         operation_id="get_agent",
+        responses=shape.ok(shape.Agent),
     )
     async def agent_get(
         agent_id: str,
@@ -2434,6 +2450,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["agent"],
         dependencies=guard,
         operation_id="update_agent",
+        responses=shape.ok(shape.Agent),
         description="config 里给的键覆盖、没给的沿用；每次更新版本号 +1。已在跑的会话仍钉着创建时的版本。",
     )
     async def agent_update(
@@ -2456,6 +2473,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["agent"],
         dependencies=guard,
         operation_id="archive_agent",
+        responses=shape.ok(shape.Agent),
     )
     async def agent_archive(agent_id: str) -> dict[str, Any]:
         require_state_owner()
@@ -2483,6 +2501,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["session"],
         dependencies=guard,
         operation_id="create_session",
+        responses=shape.ok(shape.SessionInfo),
     )
     async def session_create(
         idempotency_key: str = Header(default=""),
@@ -2570,6 +2589,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["session"],
         dependencies=guard,
         operation_id="list_sessions",
+        responses=shape.ok(shape.SessionList),
     )
     async def session_list() -> dict[str, Any]:
         return {"sessions": [item.info_dict() for item in sessions.values()]}
@@ -2580,6 +2600,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["session"],
         dependencies=guard,
         operation_id="get_session",
+        responses=shape.ok(shape.SessionInfo),
     )
     async def session_get(session_id: str) -> dict[str, Any]:
         return pick(session_id).info_dict()
@@ -2590,6 +2611,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["session"],
         dependencies=guard,
         operation_id="close_session",
+        responses=shape.ok(shape.SessionClosed),
     )
     async def session_delete(session_id: str) -> dict[str, Any]:
         close_session(pick(session_id))
@@ -2599,6 +2621,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/prompt",
         summary="跑一轮（同步等结果）",
         operation_id="prompt",
+        responses=shape.ok(shape.PromptResponse),
         description="适合几十秒内能跑完的任务；长任务用 prompt_async，否则会撞上调用方的 HTTP 超时。",
         tags=["run"],
         dependencies=guard,
@@ -2632,6 +2655,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/prompt_async",
         summary="跑一轮（立刻返回）",
         operation_id="prompt_async",
+        responses=shape.ok(shape.PromptAccepted, 202),
         description="接受后立刻返回 202；用 GET /status 轮询，或 GET /events 拉进度。",
         status_code=202,
         tags=["run"],
@@ -2663,6 +2687,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/status",
         summary="轮询状态",
         operation_id="get_status",
+        responses=shape.ok(shape.SessionStatus),
         description=(
             "status: idle / running / error；detail: working / waiting_for_approval / "
             "finished / interrupted / failed。waiting_for_approval 表示卡在等人放行，"
@@ -2790,6 +2815,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/events",
         summary="拉事件（游标 + long-poll）",
         operation_id="get_events",
+        responses=shape.ok(shape.EventPage),
         description=(
             "从 from 开始拉；返回的 `next` 就是下次的 from。wait>0 时没有新事件会挂起"
             "等待，最长 60s——给不方便消费 SSE 的编排器（n8n HTTP 节点、Dify）用。"
@@ -2937,7 +2963,8 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             raise HTTPException(status_code=503, detail="Question storage is unavailable; restart and reconcile") from None
 
     @app.get("/session/{session_id}/questions", tags=["questions"], dependencies=guard,
-             operation_id="list_questions", summary="查询待答问题或重连时的全部状态")
+             operation_id="list_questions", summary="查询待答问题或重连时的全部状态",
+             responses=shape.ok(shape.QuestionList))
     async def questions_list(session_id: str, include_terminal: bool = False):
         manager = pick_questions(session_id)
         # Capture the event cursor BEFORE the snapshot. Racing transitions may
@@ -2947,12 +2974,16 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         return {"session_id": session_id, "questions": items, "next_seq": cursor}
 
     @app.get("/session/{session_id}/questions/{question_id}", tags=["questions"], dependencies=guard,
-             operation_id="get_question", summary="查询问题状态与提交回执")
+             operation_id="get_question", summary="查询问题状态与提交回执",
+             responses=shape.ok(shape.QuestionEnvelope))
     async def questions_get(session_id: str, question_id: str):
         return {"question": asdict(await question_call(pick_questions(session_id).get, question_id))}
 
     @app.post("/session/{session_id}/questions/{question_id}/answers", tags=["questions"], dependencies=guard,
               operation_id="answer_question", summary="幂等提交回答，不启动空闲模型",
+              responses={200: {"model": shape.QuestionEnvelope, "description": "回答已被接纳"},
+                         202: {"model": shape.QuestionEnvelope, "description": "回答已排队，等安全边界接纳"},
+                         **shape.ERRORS},
               openapi_extra={"requestBody": {"required": True, "content": {"application/json": {"schema": {
                   "type": "object", "required": ["answers", "idempotency_key"], "additionalProperties": False,
                   "properties": {"idempotency_key": {"type": "string", "maxLength": 200}, "answers": {
@@ -2989,6 +3020,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/permissions",
         summary="挂起的审批",
         operation_id="list_permissions",
+        responses=shape.ok(shape.PermissionsView),
         tags=["approval"],
         dependencies=guard,
     )
@@ -3007,6 +3039,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/permissions",
         summary="回一个审批决定",
         operation_id="respond_permission",
+        responses=shape.ok(shape.PermissionDecision),
         description=(
             "decision=allow 放行；allow_session 放行且本会话内同范围（挂起项的 session_scope）"
             "不再问——范围由服务端按这次调用推导，退出会话即失效；scope 可在挂起项"
@@ -3098,6 +3131,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/budget",
         summary="改/撤本会话的预算",
         operation_id="set_budget",
+        responses=shape.ok(shape.SessionStatus),
         description=(
             "budget=null 撤掉预算；否则整体替换为 {tokens, usd}。到线后的会话（detail=budget_reached）"
             "只有经这里调高或撤掉才能再跑——这是硬闸，不是提醒。"
@@ -3128,6 +3162,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         tags=["run"],
         dependencies=guard,
         operation_id="abort",
+        responses=shape.ok(shape.AbortResponse),
     )
     async def session_abort(
         session_id: str,
@@ -3163,6 +3198,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         "/session/{session_id}/steer",
         summary="向进行中的一轮插话",
         operation_id="steer",
+        responses=shape.ok(shape.SteerResponse),
         description=(
             "不打断，模型在下一个 step 边界看到这句话再继续。"
             "会话空闲时回 409——空闲期入队的插话会在下一轮开头被 drain 掉，"
