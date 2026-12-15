@@ -299,7 +299,7 @@ host.watch_notifications(on_notification)   # 在事件循环里调用；传 Non
 `Agent(config, toolbox=xiaoyu.Toolbox(config))`；不传就按 config 构造。
 `toolbox.register(xiaoyu.Tool(name=..., description=..., parameters=..., handler=...))`
 挂一个 Python 函数工具，`requires_approval` 默认 true；工具包（entry point 组 `xiaoyu.tools`）的
-工厂返回的也是这个类型。
+工厂返回的也是这个类型，见 [写一个工具包](tool-packages.md)。
 `Toolbox(config, only=[...])` 得到受限子集；宿主把业务动作包成 MCP server 挂上去
 （`Toolbox(mcp_view=...)`）的做法见 [platform.md](platform.md)「把业务动作交给 agent：宿主自有工具」与 [examples/ops-console](../examples/ops-console/)——那一层的
 `ServerSpec` / `launch_specs` 暂**不在**冻结面里，用时按 platform.md 的写法走。

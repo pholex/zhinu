@@ -471,7 +471,7 @@ server 的**结果**默认包进 `<untrusted_content>` 回灌（里面的指令�
 
 > `xiaoyu plugin` 装的是**内容包**（技能文本 + MCP 声明）。它和 `XIAOYU_ENABLE_PLUGINS`
 > 管的**插件工具**（entry point 组 `xiaoyu.tools`，第三方 Python 包往进程里注册函数）
-> 是两条互不相干的通道，只是恰好都叫 plugin。
+> 是两条互不相干的通道，只是恰好都叫 plugin。写工具包见 [写一个工具包](tool-packages.md)。
 
 entry point 插件工具尚不可用时，声明探测结果缓存 5 秒（从探测结束计时）。首次可用后，
 当前工具箱保留该声明，避免外部依赖短暂离线反复改变模型请求前缀；每次执行仍实时

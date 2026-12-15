@@ -53,6 +53,7 @@ TUI、`--output-format stream-json`、`AsyncAgent.stream()`、serve 的 `/events
 - **嵌入**：宿主自己构造 `ServerSpec` + `mcp.launch_specs()`，经 `Toolbox(mcp_view=…)`
   接线。Python 函数即工具：用 SDK 时传 `xiaoyu_agent_sdk.Tool`（严格校验参数、支持异步）；
   直接用内核或写工具包时用 `from xiaoyu import Tool`，经 `Toolbox.register` 注册。
+  要分发给团队里每个用小羽的人，做成 [工具包](tool-packages.md)。
 - **serve**：agent 对象的 `mcp_servers` 字段（形状同 `.mcp.json` 的 `mcpServers`），
   随版本钉定，会话私有，关会话即收。服务端 `--agent-mcp http|all` 开放（默认不收，
   stdio 是沙箱外的本机子进程）。
