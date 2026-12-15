@@ -30,7 +30,7 @@ class BoxBannerTest(unittest.TestCase):
         lines = out.strip("\n").splitlines()
         self.assertEqual(len(lines), 12)
         self.assertNotIn("欢迎回来", out)
-        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  织码如羽 · a harness coding agent", lines[0])
+        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  a harness coding agent", lines[0])
         right = [line.split("│")[2].strip() for line in lines[1:-1]]
         self.assertEqual(right[0], "上手提示")
         self.assertEqual(right[1:4], [
@@ -92,7 +92,7 @@ class LegacyTiersTest(unittest.TestCase):
         self.assertNotIn("╭", out)
         self.assertIn(_ART[0], out)
         self.assertIn(_FEATHERS[0], out)
-        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  织码如羽", out)
+        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  a harness coding agent", out)
         self.assertIn("deepseek-flash", out)
         self.assertIn("/tmp/ws", out)
         self.assertIn("/help", out)

@@ -39,7 +39,7 @@ _FEATHERS = (
 )
 _GAP = "  "
 
-_TAGLINE = "织码如羽 · a harness coding agent"
+_TAGLINE = "a harness coding agent"
 
 #  块字 56 列 + 少量余量；再窄就放不下，退到单行
 _MIN_WIDTH = 60
