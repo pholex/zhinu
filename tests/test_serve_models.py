@@ -61,13 +61,15 @@ BACKLOG = {
 
 def undeclared(value: Any, where: str = "") -> list[str]:
     """递归找出模型实例里没声明的字段（pydantic 把它们收在 model_extra）。"""
-    from pydantic import BaseModel
+    from pydantic import BaseModel, RootModel
 
     found: list[str] = []
+    if isinstance(value, RootModel):
+        return undeclared(value.root, where)
     if isinstance(value, BaseModel):
-        #  事件信封有意留开：其余字段随 kind 而定，这里只校验信封本身
-        if type(value).__name__ != "Event":
-            found += [f"{where}.{key}" for key in (value.model_extra or {})]
+        #  超长字符串被截断时多出的 <字段>_truncated / <字段>_chars 是约定好的兄弟字段
+        found += [f"{where}.{key}" for key in (value.model_extra or {})
+                  if not key.endswith(("_truncated", "_chars"))]
         for name in type(value).model_fields:
             found += undeclared(getattr(value, name), f"{where}.{name}")
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -144,6 +146,67 @@ class SchemaCoverageTest(ServeCase):
             ["application/json"]["schema"],
             {"$ref": "#/components/schemas/SessionStatus"},
         )
+
+
+@unittest.skipUnless(HAS_FASTAPI, "需要可选额外 [serve]（fastapi + uvicorn）")
+class EventKindCoverageTest(unittest.TestCase):
+    """代码里发得出来的事件 kind，与有模型的 kind 必须完全一致。"""
+
+    def emitted_kinds(self) -> set[str]:
+        import re
+        import typing
+        from pathlib import Path
+
+        import xiaoyu.embedding  # noqa: F401 - 让 RunCompleted 登记进 UIEvent 的子类表
+        from xiaoyu.events import UIEvent
+        from xiaoyu.questions import QuestionEvent
+
+        def subclasses(cls: type) -> set[type]:
+            return {sub for direct in cls.__subclasses__() for sub in (direct, *subclasses(direct))}
+
+        #  只算内核自己的事件：测试里临时定义的子类不算
+        kinds = {cls.kind for cls in subclasses(UIEvent) if cls.__module__.startswith("xiaoyu.") and cls.kind}
+        #  serve 各模块里 publish("…") 的字面量
+        package = Path(xiaoyu.embedding.__file__).parent
+        for source in package.glob("serve*.py"):
+            text = source.read_text(encoding="utf-8", errors="replace")
+            kinds.update(re.findall(r'\.publish\(\s*"([a-z_.]+)"', text))
+        #  持久化问答的事件 kind 以变量形式传给 publish，从类型注解里取
+        kinds.update(typing.get_args(typing.get_type_hints(QuestionEvent)["kind"]))
+        return kinds
+
+    def test_every_emitted_kind_has_a_model_and_no_model_is_stale(self):
+        from xiaoyu import serve_models
+
+        self.assertEqual(self.emitted_kinds(), set(serve_models.event_kinds()))
+
+    def test_kernel_event_models_follow_their_dataclasses(self):
+        """内核事件的模型是从 dataclass 生成的：字段集合必须逐一对上。"""
+        import dataclasses as dc
+
+        from xiaoyu import events, serve_models
+
+        correlation = {"session_id", "run_id", "request_id", "tool_call_id", "task_id"}
+        for model in serve_models.KERNEL_EVENTS:
+            source = getattr(events, model.__name__.removesuffix("Event"))
+            expected = {item.name for item in dc.fields(source)} - correlation | {"seq", "time", "kind"}
+            with self.subTest(event=source.kind):
+                self.assertLessEqual(expected, set(model.model_fields))
+
+    def test_unknown_kind_is_rejected_by_the_union(self):
+        from pydantic import ValidationError
+
+        from xiaoyu import serve_models
+
+        with self.assertRaises(ValidationError):
+            serve_models.Event.model_validate({"seq": 1, "time": 0.0, "kind": "not.a.kind"})
+
+    def test_event_union_is_published_in_the_schema(self):
+        from xiaoyu import serve_models
+
+        schema = serve_models.EventPage.model_json_schema()
+        mapping = schema["$defs"]["Event"]["discriminator"]["mapping"]
+        self.assertEqual(set(mapping), set(serve_models.event_kinds()))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "需要可选额外 [serve]（fastapi + uvicorn）")
@@ -233,6 +296,8 @@ class PayloadContractTest(ServeCase):
         failed = self.check("PromptResponse", client.post(f"/session/{session_id}/prompt", json={"text": "再来"}))
         self.assertTrue(failed["result"]["error"])
         self.check("SessionStatus", client.get(f"/session/{session_id}/status"))
+        page = self.check("EventPage", client.get(f"/session/{session_id}/events", params={"limit": 2000}))
+        self.assertIn("run.failed", [item["kind"] for item in page["events"]])
 
     def test_questions_flow_matches_the_models(self):
         client = self.start(
@@ -256,6 +321,9 @@ class PayloadContractTest(ServeCase):
         client.post(f"/session/{session_id}/prompt", json={"text": "Continue"})
         answered = self.check("QuestionEnvelope", client.post(f"{path}/answers", json=body))
         self.assertEqual(answered["question"]["state"], "answered")
+        page = self.check("EventPage", client.get(f"/session/{session_id}/events", params={"limit": 2000}))
+        kinds = {item["kind"] for item in page["events"]}
+        self.assertLessEqual({"question.pending", "question.reply_queued", "question.answered"}, kinds)
         self.check("ErrorResponse", client.get(f"/session/{session_id}/questions/nope"), 404)
 
     def test_anonymous_health_matches_the_model(self):

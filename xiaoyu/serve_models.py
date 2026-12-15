@@ -18,10 +18,13 @@ FastAPI 只把它写进 schema，不拿它过滤或校验返回值。两条理�
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import dataclasses
+import typing
+from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel, create_model
 
+from . import events as kernel_events
 from .artifacts import FileArtifact
 from .questions import QuestionSnapshot
 
@@ -345,14 +348,194 @@ class SteerResponse(_Model):
 
 
 # ---------- 事件 ----------
+#
+#  事件有两个来源，各用各的办法保持与代码一致：
+#  - 内核事件（xiaoyu/events.py 的 UIEvent 子类）：模型直接从 dataclass 生成，
+#    字段不手抄，加字段自动跟上；
+#  - serve 自己 publish 的事件：手写在下面。
+#  tests/test_serve_models.py 会核对「代码里发得出来的 kind」与这里完全一致。
 
 
-class Event(_Model):
-    """事件信封。其余字段随 kind 而定，见 docs/embedding.md「事件消费」与 docs/http-api.md。"""
-
+class _EventBase(_Model):
     seq: int = Field(description="单调递增的序号，也是拉取游标")
     time: float
-    kind: str = Field(description="事件种类；不认识的 kind 跳过即可")
+
+
+#  内核事件的关联 ID 只在 SDK 会话里才带，serve 的线上形态没有它们
+_CORRELATION = ("session_id", "run_id", "request_id", "tool_call_id", "task_id")
+
+#  serve 在转发时给内核事件补的字段
+_SERVE_ADDED: dict[str, dict[str, Any]] = {
+    "qixiang.updated": {
+        "source_batch_id": (str | None, Field(default=None, description="续跑时的来源批次")),
+        "source_item_ids": (list[str] | None, None),
+    },
+}
+
+
+def _kernel_event_model(cls: type[kernel_events.UIEvent]) -> type[BaseModel]:
+    hints = typing.get_type_hints(cls)
+    kind: Any = Literal[cls.kind]  # type: ignore[valid-type]
+    fields: dict[str, Any] = {"kind": (kind, ...)}
+    for item in dataclasses.fields(cls):
+        if item.name in _CORRELATION:
+            continue
+        if item.default is not dataclasses.MISSING:
+            default: Any = item.default
+        elif item.default_factory is not dataclasses.MISSING:
+            default = Field(default_factory=item.default_factory)
+        else:
+            default = ...
+        fields[item.name] = (hints[item.name], default)
+    fields.update(_SERVE_ADDED.get(cls.kind, {}))
+    summary = (cls.__doc__ or "").strip().splitlines()[0] if cls.__doc__ else ""
+    return create_model(f"{cls.__name__}Event", __base__=_EventBase, __doc__=summary, **fields)
+
+
+def _kernel_event_classes() -> list[type[kernel_events.UIEvent]]:
+    found = [
+        value for value in vars(kernel_events).values()
+        if isinstance(value, type) and issubclass(value, kernel_events.UIEvent)
+        and value is not kernel_events.UIEvent and value.kind
+    ]
+    return sorted(found, key=lambda cls: cls.kind)
+
+
+KERNEL_EVENTS: tuple[type[BaseModel], ...] = tuple(_kernel_event_model(cls) for cls in _kernel_event_classes())
+
+
+class RunStartedEvent(_EventBase):
+    """一轮开跑。"""
+
+    kind: Literal["run.started"]
+    prompt: str = Field(description="这一轮的指令（超长会截断）")
+    model: str
+    previous_model: str = ""
+
+
+class RunCompletedEvent(_EventBase):
+    """一轮正常收尾，永远是这一轮的最后一个事件。"""
+
+    kind: Literal["run.completed"]
+    result: TurnResult
+
+
+class RunFailedEvent(_EventBase):
+    """一轮抛了异常。"""
+
+    kind: Literal["run.failed"]
+    error: str
+
+
+class PermissionRequestedEvent(PendingApproval, _EventBase):
+    """一次工具调用挂起等人放行；去回 POST /permissions。"""
+
+    kind: Literal["permission.requested"]
+
+
+class PermissionResolvedEvent(_EventBase):
+    kind: Literal["permission.resolved"]
+    request_id: str
+    decision: str = Field(description="allow / allow_session / deny；没人回则是 timeout")
+    granted: str | None = None
+    identity: dict[str, str] | None = None
+
+
+class BudgetReachedEvent(_EventBase):
+    """预算耗尽，这一轮被打断。"""
+
+    kind: Literal["budget.reached"]
+    reason: str
+
+
+class BudgetChangedEvent(_EventBase):
+    kind: Literal["budget.changed"]
+    budget: Budget | None = None
+
+
+class NotificationPendingEvent(Notification, _EventBase):
+    """有一条给模型的通知入队了。"""
+
+    kind: Literal["notification.pending"]
+    idle: bool = Field(description="true = 会话空闲，得有人再提交一轮它才送得到")
+
+
+class BrowserConnectedEvent(_EventBase):
+    kind: Literal["browser.connected"]
+    client: Any = None
+    tools: list[str] = Field(default_factory=list)
+
+
+class BrowserDisconnectedEvent(_EventBase):
+    kind: Literal["browser.disconnected"]
+
+
+class SessionOriginEvent(_EventBase):
+    """会话从别处分叉或收养而来。"""
+
+    kind: Literal["session.forked", "session.adopted"]
+    source: str = Field(description="来源会话 id 或终端会话的 catalog_id")
+    messages: int = Field(description="接过来的消息条数")
+
+
+class SessionRecoveredEvent(_EventBase):
+    """serve 重启后从清单接回来的会话。"""
+
+    kind: Literal["session.recovered"]
+    messages: int
+    lost_turn: dict[str, Any] | None = None
+
+
+class QuestionEvent(_EventBase):
+    """持久化问答的状态变化；按 question.version 去重。"""
+
+    kind: Literal[
+        "question.opened", "question.pending", "question.reply_queued",
+        "question.answered", "question.cancelled",
+    ]
+    question: QuestionSnapshot
+
+
+class DouqiaoSelectionEvent(_EventBase):
+    kind: Literal["douqiao.selection"]
+    contest_id: str
+    selection: dict[str, Any]
+    selection_revision: int
+
+
+class ControlEvent(_EventBase):
+    """对织造条目或宸枢成员的一次控制操作（递话、停止）的状态。"""
+
+    kind: Literal["fleet.control", "weave.control"]
+    operation: dict[str, Any]
+
+
+SERVE_EVENTS: tuple[type[BaseModel], ...] = (
+    RunStartedEvent, RunCompletedEvent, RunFailedEvent,
+    PermissionRequestedEvent, PermissionResolvedEvent,
+    BudgetReachedEvent, BudgetChangedEvent, NotificationPendingEvent,
+    BrowserConnectedEvent, BrowserDisconnectedEvent,
+    SessionOriginEvent, SessionRecoveredEvent, QuestionEvent,
+    DouqiaoSelectionEvent, ControlEvent,
+)
+
+EVENT_MODELS: tuple[type[BaseModel], ...] = (*KERNEL_EVENTS, *SERVE_EVENTS)
+
+
+def event_kinds() -> frozenset[str]:
+    """有模型的全部事件 kind。"""
+    return frozenset(
+        kind for model in EVENT_MODELS for kind in typing.get_args(model.model_fields["kind"].annotation)
+    )
+
+
+class Event(RootModel[Annotated[Union[EVENT_MODELS], Field(discriminator="kind")]]):  # type: ignore[valid-type]
+    """一条事件，按 `kind` 区分形状。
+
+    前向兼容：服务端可能新增 kind，客户端遇到不认识的跳过即可。顶层字符串字段
+    超长时会被截断，并多出 `<字段>_truncated: true` 与 `<字段>_chars: 原长度`
+    两个兄弟字段；嵌套结构里的超长字符串就地截断并在值里注明。
+    """
 
 
 class EventPage(_Model):
