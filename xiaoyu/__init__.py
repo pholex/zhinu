@@ -28,6 +28,7 @@ _EXPORTS: dict[str, str] = {
     "AsyncAgent": "xiaoyu.embedding",
     "Config": "xiaoyu.config",
     "Toolbox": "xiaoyu.tools",
+    "Tool": "xiaoyu.tools",
     #  审批 / 提问契约
     "Allow": "xiaoyu.agent",
     "Deny": "xiaoyu.agent",
@@ -161,4 +162,4 @@ if TYPE_CHECKING:  # 给类型检查器 / IDE 看的静态视图，运行期不�
         list_sessions,
         load_messages,
     )
-    from .tools import Toolbox  # noqa: F401
+    from .tools import Tool, Toolbox  # noqa: F401
