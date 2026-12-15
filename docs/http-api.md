@@ -574,6 +574,46 @@ xiaoyu serve --host 0.0.0.0 --token "$TOKEN" --tls-cert fullchain.pem --tls-key 
 | WS | `/session/{id}/browser` | 浏览器桥：浏览器扩展连上来，agent 就能读页 / 点击 / 截图（[docs/browser-bridge.md](browser-bridge.md)） |
 | POST | `/mcp` | 同一会话层的 MCP server 面（[docs/mcp-server.md](mcp-server.md)，`--no-mcp` 可关） |
 
+## 响应形状与类型生成
+
+上表里返回 JSON 的 REST 端点，响应在 OpenAPI schema 里都有模型（`/openapi.json`，或
+`xiaoyu serve --print-openapi` 导出），可以直接喂给任意 OpenAPI 代码生成器产出
+带类型的客户端：
+
+```bash
+xiaoyu serve --workspace . --print-openapi > openapi.json
+```
+
+| 响应 | 模型 |
+|---|---|
+| `/health` · `/diagnostics` | `HealthResponse` · `DiagnosticsResponse` |
+| agent 对象 | `Agent` · `AgentList` |
+| 会话详情 · 列表 · 关闭 | `SessionInfo` · `SessionList` · `SessionClosed` |
+| `/status`、`/budget` | `SessionStatus` |
+| `/prompt` · `/prompt_async` | `PromptResponse` · `PromptAccepted` |
+| `/events` | `EventPage`，其中每条事件是 `Event` |
+| 审批 | `PermissionsView` · `PermissionDecision` |
+| `/abort` · `/steer` | `AbortResponse` · `SteerResponse` |
+| 持久化问答 | `QuestionList` · `QuestionEnvelope` |
+| 被拒绝的请求（4xx） | `ErrorResponse`：`{detail}`，多数是一句话，个别是带 `code` 的对象 |
+
+**事件**是按 `kind` 区分的联合类型：`Event` 的 schema 带 `discriminator`，每种 `kind`
+对应一个模型（`tool.pending` → `ToolPendingEvent`，`run.completed` → `RunCompletedEvent`……）。
+SSE 端点 `/events/stream` 每条 `data:` 行就是一个 `Event`。
+
+消费这些类型时记住三件事：
+
+- **新增不算破坏性变更。** 模型都允许额外字段，服务端会加字段、加事件 `kind`。客户端遇到
+  不认识的字段或 `kind` 跳过即可，不要当成错误。
+- **模型只描述形状，服务端不拿它校验返回值。** 它与代码的一致性由测试保证
+  （真实响应逐个按模型核对）；发现响应与 schema 对不上，请当作 bug 报告。
+- **超长字符串会截断。** 事件的顶层字符串字段超过上限时被截短，并多出
+  `<字段>_truncated: true` 与 `<字段>_chars: 原长度` 两个兄弟字段；嵌套结构里的超长字符串
+  就地截断并在值里注明。
+
+下文「随桌面应用迭代的接口」那一组（目录、历史、成果、织造、竞织、宸枢）仍在变动，
+暂未提供响应模型。
+
 ## 并发与限额
 
 - **一个会话同一时刻只跑一轮**（同步内核的既有约束），忙时再提交回 `409`——
