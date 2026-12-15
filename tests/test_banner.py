@@ -24,11 +24,15 @@ class BoxBannerTest(unittest.TestCase):
         self.assertIn("╭─", out)
         self.assertIn("╰", out)
         self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}", out)
-        self.assertIn("deepseek-flash", out)
-        self.assertIn("/tmp/ws", out)
-        self.assertIn("上手提示", out)
         self.assertIn("/help", out)
-        self.assertIn("新特性", out)
+        self.assertNotIn("新特性", out)
+        self.assertNotIn("README", out)
+        lines = out.strip("\n").splitlines()
+        self.assertEqual(len(lines), 14)
+        self.assertIn("织码如羽 · a harness coding agent", lines[11].split("│")[1])
+        right = [line.split("│")[2].strip() for line in lines[1:-1]]
+        self.assertEqual(right[1], "上手提示")
+        self.assertEqual(right[6:], ["当前模型", "deepseek-flash", "", "工作目录", "/tmp/ws", ""])
 
     def test_box_lines_align(self):
         #  非 tty 下 ui 不加 ANSI，可见宽度必须整齐一致（CJK 按 2 列算）

@@ -1,7 +1,7 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
 宽终端是圆角框分栏：标题嵌在上边框，左栏欢迎语 +
-吉祥物 + 模型/工作区，右栏上手提示与本版新特性。特别宽时左栏放 XIAOYU
+吉祥物 + 标语，右栏上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
 块字，一般宽时放两片羽毛。配色沿用由浅入深的天蓝渐变（256 色，现代终端
 包括 Windows Terminal 都认）——羽毛的意象；一次性执行模式不打横幅，
 不干扰管道输出。
@@ -44,20 +44,13 @@ _GAP = "  "
 
 _TAGLINE = "织码如羽 · a harness coding agent"
 
-#  每个版本手工维护的亮点，进右栏「新特性」；保持短句，右栏太窄会截断
-_WHATS_NEW = (
-    "Shift-Tab 切 auto 档：沙箱兜得住的改动不再逐条问",
-    "横幅门面上新：框架同色相蓝描边，层级更清晰",
-    "等模型时显示「思考中 · Ns」，不再一片死寂",
-)
-
 #  块字 56 列 + 少量余量；再窄就放不下，退到单行
 _MIN_WIDTH = 60
 #  块字 + 间隔 + 羽毛的总宽；不够就只舍羽毛，块字保留
 _FULL_WIDTH = len(_ART[0]) + len(_GAP) + max(len(row) for row in _FEATHERS)
 #  圆角框 + 左右两栏放得下的最小终端宽；再窄退回块字
 _BOX_MIN = 80
-#  羽毛版左栏内宽：羽毛居中 + 模型/工作区一行放得下
+#  羽毛版左栏内宽：羽毛居中，标语一行放得下
 _LEFT_INNER = 40
 
 
@@ -128,39 +121,37 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
         user = ""
 
     #  每行一个 (文本, 上色函数, 是否居中)
+    blank = ("", None, False)
     left = [
-        ("", None, False),
+        blank,
         (f"欢迎回来，{user}！" if user else "欢迎回来！", ui.heading, True),
-        ("", None, False),
+        blank,
         *[(row, (lambda t, c=c: ui.color256(c, t)), True) for c, row in mascot],
-        ("", None, False),
+        blank,
         (_TAGLINE, ui.secondary, True),
-        (model, ui.secondary, True),
-        (_tilde(workspace), ui.secondary, True),
+        blank,
     ]
     right = [
+        blank,
         ("上手提示", heading, False),
         ("直接输入任务，回车开干", None, False),
         ("/help 查看全部命令，/exit 退出", None, False),
         ("AGENTS.md 写项目规范，跟着仓库走", None, False),
-        ("", None, False),
         ("─" * right_w, divider, False),
-        ("新特性", heading, False),
-        *[(item, None, False) for item in _WHATS_NEW],
-        ("", None, False),
-        ("README 有完整说明", ui.secondary, False),
+        ("当前模型", heading, False),
+        (model, None, False),
+        blank,
+        ("工作目录", heading, False),
+        (_tilde(workspace), None, False),
+        blank,
     ]
-    blank = ("", None, False)
-    height = max(len(left), len(right))
-    left += [blank] * (height - len(left))
-    right += [blank] * (height - len(right))
 
     title = f" 小羽 · Xiaoyu v{__version__} "
     top = frame("╭─") + heading(title) + frame("─" * (box - 3 - _vis(title)) + "╮")
     edge, mid = frame("│"), divider("│")
     rows = [
         f"{edge} {cell(lp, left_w, ls, lc)} {mid} {cell(rp, right_w, rs, rc)} {edge}"
-        for (lp, ls, lc), (rp, rs, rc) in zip(left, right)
+        for (lp, ls, lc), (rp, rs, rc) in zip(left, right, strict=True)
     ]
     bottom = frame("╰" + "─" * (box - 2) + "╯")
     return "\n".join([top, *rows, bottom])
