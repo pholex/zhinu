@@ -28,6 +28,7 @@ _EXPORTS: dict[str, str] = {
     "AsyncAgent": "xiaoyu.embedding",
     "Config": "xiaoyu.config",
     "Toolbox": "xiaoyu.tools",
+    "Tool": "xiaoyu.tools",
     #  审批 / 提问契约
     "Allow": "xiaoyu.agent",
     "Deny": "xiaoyu.agent",
@@ -65,6 +66,8 @@ _EXPORTS: dict[str, str] = {
     "list_sessions": "xiaoyu.session_log",
     "RewindPreview": "xiaoyu.rewind",
     "RewindFilePreview": "xiaoyu.rewind",
+    "RewindResult": "xiaoyu.rewind",
+    "SessionInfo": "xiaoyu.session_log",
     #  权限规则
     "Permissions": "xiaoyu.permissions",
     "Rule": "xiaoyu.permissions",
@@ -100,7 +103,7 @@ def __dir__() -> list[str]:
 
 
 if TYPE_CHECKING:  # 给类型检查器 / IDE 看的静态视图，运行期不执行
-    from .rewind import RewindPreview, RewindFilePreview  # noqa: F401
+    from .rewind import RewindPreview, RewindFilePreview, RewindResult  # noqa: F401
     from .artifacts import FileArtifact  # noqa: F401
     from .events import ArtifactsReady  # noqa: F401
     from .agent import (  # noqa: F401
@@ -153,9 +156,10 @@ if TYPE_CHECKING:  # 给类型检查器 / IDE 看的静态视图，运行期不�
         workspace_rules_path,
     )
     from .session_log import (  # noqa: F401
+        SessionInfo,
         SessionLockedError,
         SessionLog,
         list_sessions,
         load_messages,
     )
-    from .tools import Toolbox  # noqa: F401
+    from .tools import Tool, Toolbox  # noqa: F401

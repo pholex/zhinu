@@ -22,7 +22,7 @@
 - **不算破坏性**：新增导出名、新增可选参数、`RunResult` / 事件新增字段、新增
   事件 `kind`。消费事件流的宿主对不认识的 `kind` 跳过即可（前向兼容）。
 - **不在承诺范围**：内部模块路径、`Agent` 的下划线属性、CLI 输出文案、system
-  prompt 内容、工具 schema 细节、会话 JSONL 的逐字段格式（`load_messages` 是
+  prompt 内容、工具 schema 细节、`Tool.coerce_arguments`（内核与 SDK 之间的内部开关）、会话 JSONL 的逐字段格式（`load_messages` 是
   读它的公开入口，格式本身不是契约）。
 
 导出表在 `xiaoyu/__init__.py` 的 `_EXPORTS`；`tests/test_public_api.py` 锁住
@@ -297,6 +297,9 @@ host.watch_notifications(on_notification)   # 在事件循环里调用；传 Non
 ## 工具面：`Toolbox` 与 MCP
 
 `Agent(config, toolbox=xiaoyu.Toolbox(config))`；不传就按 config 构造。
+`toolbox.register(xiaoyu.Tool(name=..., description=..., parameters=..., handler=...))`
+挂一个 Python 函数工具，`requires_approval` 默认 true；工具包（entry point 组 `xiaoyu.tools`）的
+工厂返回的也是这个类型，见 [写一个工具包](tool-packages.md)。
 `Toolbox(config, only=[...])` 得到受限子集；宿主把业务动作包成 MCP server 挂上去
 （`Toolbox(mcp_view=...)`）的做法见 [platform.md](platform.md)「把业务动作交给 agent：宿主自有工具」与 [examples/ops-console](../examples/ops-console/)——那一层的
 `ServerSpec` / `launch_specs` 暂**不在**冻结面里，用时按 platform.md 的写法走。
@@ -365,13 +368,14 @@ EOF / 连接关闭：挂起审批全部拒绝、打断当前轮、等工作线�
 
 `xiaoyu.__all__`，按用途分组（改表必须同步本清单）：
 
-- **内核对象**：`Agent`、`AsyncAgent`、`Config`、`Toolbox`
+- **内核对象**：`Agent`、`AsyncAgent`、`Config`、`Toolbox`、`Tool`
 - **审批 / 提问**：`Allow`、`Deny`、`Approver`、`Asker`、`AsyncApprover`、`normalize_verdict`
 - **单轮结算**：`RunResult`、`RunCompleted`、`FileArtifact`、`measured_send`、`Interrupted`
 - **事件**：`UIEvent`、`UISink`、`RequestStarted`、`RequestEnded`、`TextDelta`、
   `TextEnd`、`ToolPreparing`、`ToolPending`、`ToolPurpose`、`ToolRunning`、`ToolCompleted`、
   `ToolDenied`、`SteerAccepted`、`PlanUpdated`、`ArtifactsReady`、`Notice`
-- **会话**：`SessionLog`、`SessionLockedError`、`load_messages`、`list_sessions`、`RewindPreview`、`RewindFilePreview`
+- **会话**：`SessionLog`、`SessionLockedError`、`load_messages`、`list_sessions`、`SessionInfo`、
+  `RewindPreview`、`RewindFilePreview`、`RewindResult`
 - **权限**：`Permissions`、`Rule`、`parse_rule`、`suggest_allow_rule`、
   `banned_allow_reason`、`user_rules_path`、`workspace_rules_path`
 - **配置**：`load_dotenv`、`user_env_path`、`MissingConfig`、`MissingApiKey`
