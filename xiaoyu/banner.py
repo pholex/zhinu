@@ -131,12 +131,15 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
         (_TAGLINE, ui.secondary, True),
         blank,
     ]
+    commands = "输入任务后回车  /help 查看命令  /exit 退出"
+    if _vis(commands) > right_w:
+        commands = "回车执行  /help 帮助  /exit 退出"
     right = [
         blank,
         ("上手提示", heading, False),
-        ("直接输入任务，回车开干", None, False),
-        ("/help 查看全部命令，/exit 退出", None, False),
-        ("AGENTS.md 写项目规范，跟着仓库走", None, False),
+        (commands, None, False),
+        ("把项目规范写进仓库的 AGENTS.md", None, False),
+        blank,
         ("─" * right_w, divider, False),
         ("当前模型", heading, False),
         (model, None, False),

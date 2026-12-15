@@ -26,7 +26,6 @@ class BoxBannerTest(unittest.TestCase):
         self.assertIn("╭─", out)
         self.assertIn("╰", out)
         self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}", out)
-        self.assertIn("/help", out)
         self.assertNotIn("新特性", out)
         self.assertNotIn("README", out)
         lines = out.strip("\n").splitlines()
@@ -34,6 +33,11 @@ class BoxBannerTest(unittest.TestCase):
         self.assertIn("织码如羽 · a harness coding agent", lines[11].split("│")[1])
         right = [line.split("│")[2].strip() for line in lines[1:-1]]
         self.assertEqual(right[1], "上手提示")
+        self.assertEqual(right[2:5], [
+            "输入任务后回车  /help 查看命令  /exit 退出",
+            "把项目规范写进仓库的 AGENTS.md",
+            "",
+        ])
         self.assertEqual(right[6:], ["当前模型", "deepseek-flash", "", "工作目录", "/tmp/ws", ""])
 
     def test_box_lines_align(self):
@@ -54,6 +58,8 @@ class BoxBannerTest(unittest.TestCase):
     def test_box_starts_at_min_width(self):
         out = build_banner("m", "/tmp/ws", width=_BOX_MIN)
         self.assertIn("╭─", out)
+        self.assertIn("回车执行  /help 帮助  /exit 退出", out)
+        self.assertIn("把项目规范写进仓库的 AGENTS.md", out)
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
         self.assertEqual(widths, {_BOX_MIN - 1})
 
