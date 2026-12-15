@@ -522,6 +522,17 @@ _AUTH_HINT = (
     "鉴权失败：检查这一家的 API key（网关是 XIAOYU_API_KEY）与端点；"
     "key 若设了 IP 白名单，确认当前出口 IP（走代理时是代理的出口）在名单内"
 )
+#  第三种：key 被认出来了，是它所在的账号没有这个型号的使用资格（计费 / 地区条件）。
+#  同样不是 key 的问题——同一把 key 换个型号就通，只说"检查 key"会把人引去换 key。
+#  只登记实测过的措辞，且只认 403：2026-12-15 Vertex 快速模式用没开通付费计费的
+#  账号调 gemini-4-carbon，403 PERMISSION_DENIED，
+#  message="Access requires an eligible paid billing account in a supported region,
+#  subject to our terms and policies."（同一把 key 调 gemini-4-hydrogen 是 200）
+_NOT_ENTITLED_MARKERS = ("billing account",)
+_NOT_ENTITLED_HINT = (
+    "服务端拒绝了这次访问：这把 key 所在的账号没有这个型号的使用资格（计费或地区条件不满足），"
+    "key 本身未必有问题——换一个这把 key 能调的型号，或到厂商控制台为账号开通"
+)
 
 
 def _ip_restricted(exc: Exception, text: str) -> bool:
@@ -533,6 +544,25 @@ def ip_restricted(exc: Exception) -> bool:
     正文没有线索的那种（见 _AUTH_HINT 上方）这里答不是。"""
     verdict = classify(exc)
     return verdict.kind == "auth" and verdict.hint == _IP_RESTRICTED_HINT
+
+
+def _not_entitled(text: str, status: int | None) -> bool:
+    return status == 403 and any(marker in text for marker in _NOT_ENTITLED_MARKERS)
+
+
+def not_entitled(exc: Exception) -> bool:
+    """这次失败是不是账号没有该型号的使用资格（key 本身被认出来了）。认得出才算。"""
+    verdict = classify(exc)
+    return verdict.kind == "auth" and verdict.hint == _NOT_ENTITLED_HINT
+
+
+def server_replied(exc: Exception) -> bool:
+    """这个异常是不是服务端用 HTTP 状态码明确回绝的结果。
+
+    是的话报错原文已经是全部信息——它不是本程序的故障，调用栈帮不上忙；
+    一次性模式据此决定打一行原因还是照常抛出。
+    """
+    return _status_code(exc) is not None
 
 
 def auth_hint(exc: Exception) -> str:
@@ -586,6 +616,8 @@ def classify(exc: Exception) -> Verdict:
     if _is_openai(exc, "AuthenticationError", "PermissionDeniedError") or status in (401, 403):
         if _ip_restricted(exc, text):
             return Verdict("auth", False, False, _IP_RESTRICTED_HINT)
+        if _not_entitled(text, status):
+            return Verdict("auth", False, False, _NOT_ENTITLED_HINT)
         return Verdict("auth", False, False, _AUTH_HINT)
 
     if _is_quota(exc, text, status):

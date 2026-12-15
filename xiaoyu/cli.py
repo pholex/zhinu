@@ -3261,6 +3261,7 @@ def _run_once(
     output_schema: dict[str, Any] | None = None,
 ) -> int:
     error = ""
+    error_hint = ""
     if output_schema is not None:
         agent.set_output_schema(output_schema)
     try:
@@ -3287,11 +3288,14 @@ def _run_once(
         if agent.session_log:
             agent.session_log.event("error", error=f"{type(exc).__name__}: {exc}")
         if output_format == "text":
-            #  回溯照旧；鉴权被拒时把该怎么办附在异常原文后面（note 打在回溯末尾）
-            if hint := errors.auth_hint(exc):
-                exc.add_note(hint)
-            raise
-        error = f"{type(exc).__name__}: {exc}"
+            #  服务端用状态码明确回绝的（鉴权、额度、限流、5xx…）不是本程序的故障：
+            #  原文就是全部信息，打一行原因、照常收场，不甩调用栈。其余异常回溯照旧
+            if not errors.server_replied(exc):
+                raise
+            error = f"请求失败：{type(exc).__name__}: {exc}"
+            error_hint = errors.auth_hint(exc)
+        else:
+            error = f"{type(exc).__name__}: {exc}"
 
     #  要了 schema 却没收到结构化结果：消费方拿 null 没法用，按失败退出
     if output_schema is not None and agent.structured_output is None and not error:
@@ -3314,6 +3318,8 @@ def _run_once(
         if error:
             #  走 stderr：stdout 可能正被管道接去当结果用
             print(ui.error(f"[{error}]"), file=sys.stderr)
+            if error_hint:
+                print(ui.secondary(f"  {error_hint}"), file=sys.stderr)
         if terminated:
             #  走 stderr：stdout 可能正被管道接去当结果用
             listed = "\n".join(

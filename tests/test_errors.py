@@ -300,6 +300,32 @@ class AuthHintTest(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertNotIn("未必有问题", self._hint(message))
 
+    def test_account_not_entitled_to_the_model_is_not_blamed_on_the_key(self):
+        """2026-12-15 实测：Vertex 快速模式用没开通付费计费的账号调 gemini-4-carbon 的真实返回。"""
+        from xiaoyu.errors import ip_restricted, not_entitled
+
+        measured = _DuckStatusError(
+            "Error code: 403 - Access requires an eligible paid billing account in a supported region, "
+            "subject to our terms and policies. [PERMISSION_DENIED]", 403,
+        )
+        verdict = classify(measured)
+        self.assertEqual((verdict.kind, verdict.retryable), ("auth", False))
+        self.assertIn("没有这个型号的使用资格", verdict.hint)
+        self.assertIn("key 本身未必有问题", verdict.hint)
+        self.assertNotIn("检查这一家的 API key", verdict.hint)
+        self.assertTrue(not_entitled(measured))
+        self.assertFalse(ip_restricted(measured))
+        #  只认 403：别的状态码上同样的措辞各归各位
+        self.assertFalse(not_entitled(_DuckStatusError("billing account suspended", 401)))
+        self.assertFalse(not_entitled(_DuckStatusError("invalid x-api-key", 403)))
+        self.assertFalse(not_entitled(ValueError("billing account")))
+
+    def test_server_replied_means_an_http_status_came_back(self):
+        from xiaoyu.errors import server_replied
+
+        self.assertTrue(server_replied(_DuckStatusError("overloaded", 529)))
+        self.assertFalse(server_replied(ValueError("boom")))
+
     def test_auth_hint_is_only_for_auth_failures(self):
         """前端在报完失败后补的那一行：鉴权被拒才有，别的错误不加戏。"""
         from xiaoyu.errors import auth_hint
