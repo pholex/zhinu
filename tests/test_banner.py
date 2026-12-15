@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import xiaoyu
@@ -12,11 +13,13 @@ from xiaoyu.banner import (
     _ART,
     _BOX_MIN,
     _FEATHERS,
-    _FULL_WIDTH,
     _MIN_WIDTH,
+    _TEXT,
+    _model_label,
     _vis,
     build_banner,
 )
+from xiaoyu.providers import PRESETS
 
 
 class BoxBannerTest(unittest.TestCase):
@@ -24,7 +27,7 @@ class BoxBannerTest(unittest.TestCase):
 
     @patch("xiaoyu.banner._desktop_language", lambda: "zh-Hans-CN")
     def test_box_has_title_meta_and_panels(self):
-        out = build_banner("deepseek-flash", "/tmp/ws", width=100)
+        out = build_banner("deepseek-flash", "/tmp/ws", width=120)
         self.assertIn("╭─", out)
         self.assertIn("╰", out)
         self.assertNotIn("新特性", out)
@@ -44,16 +47,11 @@ class BoxBannerTest(unittest.TestCase):
 
     def test_box_lines_align(self):
         #  非 tty 下 ui 不加 ANSI，可见宽度必须整齐一致（CJK 按 2 列算）
-        out = build_banner("m", "/tmp/ws", width=100)
+        out = build_banner("m", "/tmp/ws", width=120)
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
-        self.assertEqual(widths, {99})  # width - 1，留一列防终端提前换行
+        self.assertEqual(widths, {119})  # width - 1，留一列防终端提前换行
 
-    def test_box_normal_width_uses_feather_mascot(self):
-        out = build_banner("m", "/tmp/ws", width=90)
-        self.assertNotIn("██", out)
-        self.assertIn(_FEATHERS[1], out)
-
-    def test_box_very_wide_uses_block_art(self):
+    def test_box_uses_block_art(self):
         out = build_banner("m", "/tmp/ws", width=140)
         left = [line.split("│")[1].strip() for line in out.strip("\n").splitlines()[1:-1]]
         self.assertEqual(left, ["", "", *[row.strip() for row in _ART], "", ""])
@@ -62,14 +60,14 @@ class BoxBannerTest(unittest.TestCase):
     def test_box_starts_at_min_width(self):
         out = build_banner("m", "/tmp/ws", width=_BOX_MIN)
         self.assertIn("╭─", out)
-        self.assertIn("回车执行  /help 帮助  /exit 退出", out)
+        self.assertIn("输入任务后回车  /help 查看命令  /exit 退出", out)
         self.assertIn("把项目规范写进仓库的 AGENTS.md", out)
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
         self.assertEqual(widths, {_BOX_MIN - 1})
 
     @patch("xiaoyu.banner._desktop_language", lambda: "en-US")
     def test_english_box_keeps_brand_and_workspace(self):
-        for width in (_BOX_MIN, 106, 168):
+        for width in (_BOX_MIN, 128, 168):
             with self.subTest(width=width):
                 out = build_banner("deepseek-flash（直连 deepseek）", "/tmp/项目", width=width)
                 lines = out.strip("\n").splitlines()
@@ -114,7 +112,7 @@ class LocalizedBannerTest(unittest.TestCase):
         ]
         for language, tips, model, directory, direct in cases:
             with self.subTest(language=language), patch("xiaoyu.banner._desktop_language", return_value=language):
-                for width in (80, 106, 128):
+                for width in (_BOX_MIN, 128):
                     out = build_banner("deepseek-flash（直连 deepseek）", "/tmp/项目", width=width)
                     lines = out.strip("\n").splitlines()
                     self.assertEqual(len(lines), 12)
@@ -134,7 +132,7 @@ class LocalizedBannerTest(unittest.TestCase):
         lines = build_banner("m（scripted 测试桩）", "/tmp/ws", width=140).strip().splitlines()
         self.assertEqual([line.split("│")[2].strip() for line in lines[1:-1]], [
             "Premiers pas", "Saisissez une tâche puis appuyez sur Entrée  /help  /exit",
-            "Règles du projet dans AGENTS.md", "", "─" * 74,
+            "Règles du projet dans AGENTS.md", "", "─" * 114,
             "Modèle actuel", "m (simulation)", "", "Répertoire de travail", "/tmp/ws",
         ])
 
@@ -175,7 +173,7 @@ class WordmarkColorTest(unittest.TestCase):
         for width in (60, 140):
             out = build_banner("m", "/ws", width=width)
             self.assertIn("\033[38;2;175;255;242;48;2;164;254;240m▀\033[0m", out)
-            self.assertIn("48;2;246;147;189m▀", out)
+            self.assertIn("48;2;216;136;250m▀", out)
 
     @patch.dict("os.environ", COLORTERM="")
     @patch.object(ui, "_ENABLED", True)
@@ -188,6 +186,27 @@ class WordmarkColorTest(unittest.TestCase):
 class LegacyTiersTest(unittest.TestCase):
     """中窄终端：逐级降级到块字、单行。"""
 
+    def test_builtin_model_source_is_never_cut(self):
+        #  来源后缀告诉用户请求走了哪家，任何语言、任何不低于块字档的宽度都要完整。
+        labels = [
+            f"{model}（{preset.label}）" for preset in PRESETS.values() for model in preset.models
+        ]
+        labels.append("global.amazon.ergo-1.0（Bedrock（IAM）ap-northeast-1）")
+        for language, text in _TEXT.items():
+            with patch("xiaoyu.banner._desktop_language", return_value=language):
+                for width in (_MIN_WIDTH, _BOX_MIN - 1, _BOX_MIN, 120):
+                    for label in labels:
+                        with self.subTest(language=language, width=width, label=label):
+                            self.assertIn(_model_label(label, text), build_banner(label, "/ws", width=width))
+
+    def test_compact_meta_keeps_long_path_and_shortens_home(self):
+        path = "/w/" + "a" * 80 + "/proj"
+        self.assertIn(path, build_banner("m", path, width=_BOX_MIN - 1))
+        with patch("xiaoyu.banner.Path.home", return_value=Path("/home/u")):
+            out = build_banner("m", os.path.join(str(Path("/home/u")), "proj"), width=_BOX_MIN - 1)
+        self.assertIn(os.path.join("~", "proj"), out)
+        self.assertNotIn("home", out)
+
     def test_medium_terminal_block_art_with_feathers(self):
         out = build_banner("deepseek-flash", "/tmp/ws", width=_BOX_MIN - 2)
         self.assertNotIn("╭", out)
@@ -198,12 +217,6 @@ class LegacyTiersTest(unittest.TestCase):
         self.assertIn("/tmp/ws", out)
         self.assertIn("/help", out)
 
-    def test_medium_terminal_drops_feathers_keeps_art(self):
-        out = build_banner("m", "/ws", width=_FULL_WIDTH)  # 差 2 列余量，舍羽毛
-        self.assertIn(_ART[0], out)
-        for feather in _FEATHERS:
-            self.assertNotIn(feather, out)
-
     def test_narrow_terminal_degrades_to_one_line(self):
         out = build_banner("m", "/ws", width=_MIN_WIDTH - 1)
         self.assertNotIn("██", out)
@@ -211,20 +224,14 @@ class LegacyTiersTest(unittest.TestCase):
         self.assertIn(xiaoyu.__version__, out)
         self.assertEqual(len(out.splitlines()), 1)
 
-    def test_full_banner_lines_fit_declared_min_width(self):
-        #  非 tty 下 ui 不加 ANSI，行宽即可见宽；块字必须放得进最小宽度
-        out = build_banner("m", "/ws", width=_MIN_WIDTH)
-        for line in _ART:
-            self.assertLessEqual(len(line), _MIN_WIDTH)
-        self.assertIn(_ART[0], out)
+    def test_box_fits_standard_80_columns(self):
+        self.assertEqual(_BOX_MIN, 80)
 
     def test_wordmark_layout(self):
-        # 每一列只要有一行落笔就算占用，检查六个字母的宽度和留白。
-        out = build_banner("m", "/ws", width=_MIN_WIDTH)
-        rows = out.strip("\n").splitlines()[:6]
-        self.assertEqual([_vis(row) for row in rows], [56] * 6)
-        columns = "".join(" " if all(c == " " for c in col) else "#" for col in zip(*rows))
-        self.assertEqual(columns, "########   ##   ########   ########  ########   ########")
+        # 每一列只要有一行落笔就算占用，检查 X、Y 两个字母的宽度和留白。
+        self.assertEqual([_vis(row) for row in _ART], [18] * 6)
+        columns = "".join(" " if all(c == " " for c in col) else "#" for col in zip(*_ART))
+        self.assertEqual(columns, "########  ########")
 
 
 if __name__ == "__main__":

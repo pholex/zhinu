@@ -1,11 +1,11 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
-宽终端是圆角框分栏：标题嵌在上边框，左栏居中展示图形，
-右栏随系统语言展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
-块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
-不干扰管道输出。
+宽终端是圆角框分栏：标题嵌在上边框，左栏居中放 XY 块字，
+右栏随系统语言展示上手提示、当前模型与工作目录。右栏放不下完整的模型来源时不分栏，
+模型与目录改放块字下方，由终端自然折行，不截断。字标使用真彩色渐变，兼容 256 色。
+一次性执行模式不打横幅，不干扰管道输出。
 
-降级四档：宽 = 圆角框分栏；中 = 块字 + 羽毛；窄 = 只保块字；再窄 = 单行。
+降级三档：宽 = 圆角框分栏；中 = 块字 + 羽毛；窄 = 单行。
 """
 
 from __future__ import annotations
@@ -21,18 +21,17 @@ from pathlib import Path
 
 from . import __version__, theme, ui
 
-#  XIAOYU 字标，6 行 × 56 列。用上下半块画斜笔和圆角，行尾留白参与居中。
+#  XY 字标，6 行 × 18 列。用上下半块画斜笔，行尾留白参与居中。
 _ART = (
-    "██    ██   ██    ▄████▄     ▄████▄   ██    ██   ██    ██",
-    "▀██  ██▀   ██   ██▀  ▀██   ██▀  ▀██  ██    ██   ██    ██",
-    " ▀████▀    ██   ██    ██   ██    ██  ▀██  ██▀   ██    ██",
-    " ▄████▄    ██   ████████   ██    ██   ▀████▀    ██    ██",
-    "▄██  ██▄   ██   ██    ██   ██▄  ▄██     ██      ██▄  ▄██",
-    "██    ██   ██   ██    ██    ▀████▀      ██       ▀████▀ ",
+    "██    ██  ██    ██",
+    "▀██  ██▀  ██    ██",
+    " ▀████▀   ▀██  ██▀",
+    " ▄████▄    ▀████▀ ",
+    "▄██  ██▄     ██   ",
+    "██    ██     ██   ",
 )
 
-#  两片羽毛（小羽的"羽"）：中档终端跟在块字后面退居背景，
-#  圆角框模式则升格为左栏吉祥物（配渐变色）
+#  两片羽毛（小羽的"羽"）：中档终端跟在块字后面退居背景
 _FEATHERS = (
     "  ,\\      ,\\   ",
     " / )\\    / )\\  ",
@@ -43,15 +42,13 @@ _FEATHERS = (
 )
 _GAP = "  "
 
-#  块字 56 列 + 少量余量；再窄就放不下，退到单行
+#  再窄就不画图形，退到单行
 _MIN_WIDTH = 60
-#  块字 + 间隔 + 羽毛的总宽；不够就只舍羽毛，块字保留
-_FULL_WIDTH = len(_ART[0]) + len(_GAP) + max(len(row) for row in _FEATHERS)
-#  圆角框 + 左右两栏放得下的最小终端宽；再窄退回块字
-_BOX_MIN = 80
-#  羽毛版左栏最多占 40 列，右栏为带直连来源的常用模型名留出 36 列。
-_LEFT_INNER = 40
-_MIN_RIGHT = 36
+#  分栏：左栏就是块字；右栏至少 54 列，放得下带区域的 Bedrock 型号全称。
+#  另有 7 列边框与内边距、1 列防折行余量，合计正好 80 列
+_LEFT_INNER = len(_ART[0])
+_MIN_RIGHT = 54
+_BOX_MIN = _LEFT_INNER + _MIN_RIGHT + 8
 
 
 @dataclass(frozen=True)
@@ -257,13 +254,8 @@ def _box_banner(model: str, workspace: str, width: int, text: _BannerText) -> st
     box = width - 1
 
     #  先用原始字形计算列宽，居中后再上色。
-    art_inner = len(_ART[0]) + 2
-    if box >= art_inner + 47:  # 字标版右栏至少还剩 40 列
-        left_w = art_inner
-        mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(_ART)]
-    else:
-        left_w = min(_LEFT_INNER, box - 7 - _MIN_RIGHT)
-        mascot = [(row, partial(ui.color256, c), True) for c, row in zip(theme.gradient(), _FEATHERS)]
+    left_w = _LEFT_INNER
+    mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(_ART)]
     right_w = box - left_w - 7
 
     def cell(plain: str, w: int, style=None, center: bool = False) -> str:
@@ -326,14 +318,11 @@ def build_banner(model: str, workspace: str, width: int | None = None) -> str:
     if width >= _BOX_MIN:
         return f"\n{_box_banner(model, workspace, width, text)}\n"
 
-    with_feathers = width >= _FULL_WIDTH + 2
     rows = []
     for i, line in enumerate(_ART):
-        row = ui.wordmark_row(i, line)
-        if with_feathers:
-            row += _GAP + ui.color256(_banner_color("banner.feather"), _FEATHERS[i])
-        rows.append(row)
+        feather = ui.color256(_banner_color("banner.feather"), _FEATHERS[i])
+        rows.append(ui.wordmark_row(i, line) + _GAP + feather)
     art = "\n".join(rows)
     title = ui.heading(f"小羽 · Xiaoyu v{__version__}")
-    meta = ui.secondary(f"{text.model} {model} · {text.directory} {workspace} · {help_hint}")
+    meta = ui.secondary(f"{text.model} {model} · {text.directory} {_tilde(workspace)} · {help_hint}")
     return f"\n{art}\n\n{title}\n{meta}\n"

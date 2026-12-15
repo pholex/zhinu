@@ -155,7 +155,7 @@ _DARK: dict[str, Style] = {
     "banner.divider": Style(color=24),
 }
 
-#  字标按半格像素从左上向右下渐变，羽毛仍按行取色。
+#  字标按半格像素从左上向右下渐变。
 _WORDMARK = (
     (175, 255, 242), (74, 247, 220), (36, 223, 255), (78, 172, 255),
     (135, 123, 255), (213, 135, 255), (255, 150, 171),
@@ -163,8 +163,8 @@ _WORDMARK = (
 
 
 def wordmark_rgb(x: int, y: int) -> tuple[int, int, int]:
-    """56 × 12 像素字标，横向约占色带的八成，纵向约占两成。"""
-    position = min(1.0, x / 70 + y / 53) * (len(_WORDMARK) - 1)
+    """18 × 12 像素字标，横向约占色带的八成，纵向约占两成。"""
+    position = min(1.0, x / 22 + y / 53) * (len(_WORDMARK) - 1)
     index = min(int(position), len(_WORDMARK) - 2)
     fraction = position - index
     brightness = 0.62 if mode() == "light" else 1.0
@@ -172,8 +172,6 @@ def wordmark_rgb(x: int, y: int) -> tuple[int, int, int]:
     r, g, b = (round((a + (b - a) * fraction) * brightness) for a, b in zip(start, end))
     return r, g, b
 
-
-_DARK_GRADIENT = (159, 123, 87, 81, 75, 69)
 
 #  浅色终端：白底上基础色不可用——黄近乎隐形、亮青发灰。全部换成压深的 256 色。
 _LIGHT: dict[str, Style] = {
@@ -202,10 +200,7 @@ _LIGHT: dict[str, Style] = {
     "banner.divider": Style(color=67),
 }
 
-_LIGHT_GRADIENT = (33, 33, 26, 25, 24, 23)
-
 _TABLES: dict[Mode, dict[str, Style]] = {"dark": _DARK, "light": _LIGHT}
-_GRADIENTS: dict[Mode, tuple[int, ...]] = {"dark": _DARK_GRADIENT, "light": _LIGHT_GRADIENT}
 
 
 def _initial_mode() -> Mode:
@@ -246,11 +241,6 @@ def style(token: str) -> Style:
 def tokens() -> list[str]:
     """全部 token 名（两张表结构相同，取深色表即可）。"""
     return list(_DARK)
-
-
-def gradient() -> tuple[int, ...]:
-    """横幅羽毛的逐行渐变色号。"""
-    return _GRADIENTS[_mode]
 
 
 def rich_theme() -> dict[str, str]:
