@@ -85,9 +85,13 @@ class LegacyTiersTest(unittest.TestCase):
             self.assertLessEqual(len(line), _MIN_WIDTH)
         self.assertIn(_ART[0], out)
 
-    def test_letters_are_spaced(self):
-        #  防回归到挤在一起的版本：X 和 I 之间必须有间隔
-        self.assertIn("██╗  ██╗  ██╗", _ART[0])
+    def test_wordmark_layout(self):
+        # 每一列只要有一行落笔就算占用，检查六个字母的宽度和留白。
+        out = build_banner("m", "/ws", width=_MIN_WIDTH)
+        rows = out.strip("\n").splitlines()[:6]
+        self.assertEqual([_vis(row) for row in rows], [56] * 6)
+        columns = "".join(" " if all(c == " " for c in col) else "#" for col in zip(*rows))
+        self.assertEqual(columns, "########   ##   ########   ########  ########   ########")
 
 
 if __name__ == "__main__":
