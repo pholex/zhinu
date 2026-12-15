@@ -371,7 +371,8 @@ EOF / 连接关闭：挂起审批全部拒绝、打断当前轮、等工作线�
 - **事件**：`UIEvent`、`UISink`、`RequestStarted`、`RequestEnded`、`TextDelta`、
   `TextEnd`、`ToolPreparing`、`ToolPending`、`ToolPurpose`、`ToolRunning`、`ToolCompleted`、
   `ToolDenied`、`SteerAccepted`、`PlanUpdated`、`ArtifactsReady`、`Notice`
-- **会话**：`SessionLog`、`SessionLockedError`、`load_messages`、`list_sessions`、`RewindPreview`、`RewindFilePreview`
+- **会话**：`SessionLog`、`SessionLockedError`、`load_messages`、`list_sessions`、`SessionInfo`、
+  `RewindPreview`、`RewindFilePreview`、`RewindResult`
 - **权限**：`Permissions`、`Rule`、`parse_rule`、`suggest_allow_rule`、
   `banned_allow_reason`、`user_rules_path`、`workspace_rules_path`
 - **配置**：`load_dotenv`、`user_env_path`、`MissingConfig`、`MissingApiKey`
