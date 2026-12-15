@@ -155,8 +155,8 @@ _DARK: dict[str, Style] = {
     "banner.divider": Style(color=24),
 }
 
-#  深色背景从冰青过渡到标题蓝，底部也比外框亮。
-_DARK_GRADIENT = (159, 123, 87, 81, 45, 39)
+#  横幅块字的逐行渐变（天空 → 深海）
+_DARK_GRADIENT = (159, 123, 87, 81, 75, 69)
 
 #  浅色终端：白底上基础色不可用——黄近乎隐形、亮青发灰。全部换成压深的 256 色。
 _LIGHT: dict[str, Style] = {
@@ -185,8 +185,7 @@ _LIGHT: dict[str, Style] = {
     "banner.divider": Style(color=67),
 }
 
-#  浅色背景从外框蓝起笔，往下加深以保持白底对比度。
-_LIGHT_GRADIENT = (31, 31, 25, 25, 24, 24)
+_LIGHT_GRADIENT = (33, 33, 26, 25, 24, 23)
 
 _TABLES: dict[Mode, dict[str, Style]] = {"dark": _DARK, "light": _LIGHT}
 _GRADIENTS: dict[Mode, tuple[int, ...]] = {"dark": _DARK_GRADIENT, "light": _LIGHT_GRADIENT}
