@@ -123,8 +123,11 @@ def wordmark_row(row: int, text: str) -> str:
 
 
 def display_width(text: str) -> int:
-    """可见宽度：CJK 全角算 2 列。对齐用 len() 会让含中文的列全部错位。"""
-    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+    """全角字符占两列，泰语声调等非间距组合标记附着在前一列。"""
+    return sum(
+        2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        for ch in text if unicodedata.category(ch) not in ("Mn", "Me")
+    )
 
 
 def pad(text: str, width: int) -> str:

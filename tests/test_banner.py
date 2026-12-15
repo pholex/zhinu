@@ -67,7 +67,7 @@ class BoxBannerTest(unittest.TestCase):
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
         self.assertEqual(widths, {_BOX_MIN - 1})
 
-    @patch("xiaoyu.banner._desktop_language", lambda: "ja-JP")
+    @patch("xiaoyu.banner._desktop_language", lambda: "en-US")
     def test_english_box_keeps_brand_and_workspace(self):
         for width in (_BOX_MIN, 106, 168):
             with self.subTest(width=width):
@@ -96,6 +96,49 @@ class BoxBannerTest(unittest.TestCase):
             self.assertIn("m (gateway)", build_banner("m（网关）", "/ws", width=120))
             with patch.dict(os.environ, LC_ALL="zh_HK.UTF-8"):
                 self.assertIn("当前模型", build_banner("m", "/ws", width=120))
+
+
+class LocalizedBannerTest(unittest.TestCase):
+    def test_localized_box(self):
+        cases = [
+            ("ja-JP", "使い方", "使用中のモデル", "作業ディレクトリ", "直接接続"),
+            ("ko_KR.UTF-8", "시작하기", "사용 중인 모델", "작업 디렉터리", "직접 연결"),
+            ("th-TH", "เริ่มต้นใช้งาน", "โมเดลที่ใช้งาน", "โฟลเดอร์ทำงาน", "โดยตรง"),
+        ]
+        for language, tips, model, directory, direct in cases:
+            with self.subTest(language=language), patch("xiaoyu.banner._desktop_language", return_value=language):
+                for width in (80, 106, 128):
+                    out = build_banner("deepseek-flash（直连 deepseek）", "/tmp/项目", width=width)
+                    lines = out.strip("\n").splitlines()
+                    self.assertEqual(len(lines), 12)
+                    self.assertEqual({_vis(line) for line in lines}, {width - 1})
+                    self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}", lines[0])
+                    right = [line.split("│")[2].strip() for line in lines[1:-1]]
+                    self.assertEqual([right[0], right[5], right[8]], [tips, model, directory])
+                    self.assertIn("/help", right[1])
+                    self.assertIn("/exit", right[1])
+                    self.assertIn("AGENTS.md", right[2])
+                    self.assertIn(direct, right[6])
+                    self.assertEqual(right[9], "/tmp/项目")
+                    self.assertNotIn("…", out)
+
+    def test_thai_marks_do_not_take_an_extra_column(self):
+        self.assertEqual(_vis("เริ่มต้นใช้งาน"), 10)
+
+    @patch("xiaoyu.banner._desktop_language", lambda: "")
+    @patch.dict(os.environ, LC_ALL="", LC_MESSAGES="", LANGUAGE="")
+    def test_compact_and_single_line_messages(self):
+        cases = [
+            ("Japanese_Japan", "コマンド一覧"),
+            ("Korean_Korea", "명령어 목록"),
+            ("Thai_Thailand", "ดูคำสั่ง"),
+            ("de_DE", "Help"),
+        ]
+        for language, hint in cases:
+            with self.subTest(language=language), patch.dict(os.environ, LANG=language):
+                for width in (50, 70):
+                    out = build_banner("m", "/ws", width=width)
+                    self.assertIn(f"/help {hint}", out)
 
 
 class WordmarkColorTest(unittest.TestCase):

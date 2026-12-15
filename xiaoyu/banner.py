@@ -1,7 +1,7 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
 宽终端是圆角框分栏：标题嵌在上边框，左栏居中展示图形，
-右栏随系统语言用中文或英文展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
+右栏随系统语言展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
 块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
 不干扰管道输出。
 
@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from functools import cache, partial
 from pathlib import Path
 
@@ -48,8 +49,63 @@ _MIN_WIDTH = 60
 _FULL_WIDTH = len(_ART[0]) + len(_GAP) + max(len(row) for row in _FEATHERS)
 #  圆角框 + 左右两栏放得下的最小终端宽；再窄退回块字
 _BOX_MIN = 80
-#  羽毛版左栏内宽
+#  羽毛版左栏最多占 40 列，右栏为带直连来源的常用模型名留出 36 列。
 _LEFT_INNER = 40
+_MIN_RIGHT = 36
+
+
+@dataclass(frozen=True)
+class _BannerText:
+    tips: str
+    commands: str
+    short_commands: str
+    rules: str
+    model: str
+    directory: str
+    help_hint: str
+    direct: str
+    gateway: str
+    scripted: str
+
+
+# 命令提示可切换为短句，其余静态文案应在最窄分栏直接放得下。
+_TEXT = {
+    "zh": _BannerText(
+        tips="上手提示", commands="输入任务后回车  /help 查看命令  /exit 退出",
+        short_commands="回车执行  /help 帮助  /exit 退出",
+        rules="把项目规范写进仓库的 AGENTS.md",
+        model="当前模型", directory="工作目录", help_hint="查看命令",
+        direct="直连 {provider}", gateway="网关", scripted="scripted 测试桩",
+    ),
+    "en": _BannerText(
+        tips="Getting started", commands="Type a task and hit Enter  /help  /exit",
+        short_commands="Enter to run  /help  /exit",
+        rules="Add project rules to AGENTS.md",
+        model="Current model", directory="Working directory", help_hint="Help",
+        direct="{provider} direct", gateway="gateway", scripted="scripted",
+    ),
+    "ja": _BannerText(
+        tips="使い方", commands="タスクを入力して Enter  /help コマンド一覧  /exit 終了",
+        short_commands="タスクを入力して Enter  /help  /exit",
+        rules="開発ルールは AGENTS.md に記載",
+        model="使用中のモデル", directory="作業ディレクトリ", help_hint="コマンド一覧",
+        direct="{provider} に直接接続", gateway="ゲートウェイ", scripted="テスト用",
+    ),
+    "ko": _BannerText(
+        tips="시작하기", commands="작업을 입력하고 Enter  /help 명령어 목록  /exit 종료",
+        short_commands="작업을 입력하고 Enter  /help  /exit",
+        rules="프로젝트 규칙은 AGENTS.md에 작성",
+        model="사용 중인 모델", directory="작업 디렉터리", help_hint="명령어 목록",
+        direct="{provider} 직접 연결", gateway="게이트웨이", scripted="테스트용",
+    ),
+    "th": _BannerText(
+        tips="เริ่มต้นใช้งาน", commands="พิมพ์งานแล้วกด Enter  /help ดูคำสั่ง  /exit ออก",
+        short_commands="พิมพ์งานแล้วกด Enter  /help  /exit",
+        rules="เขียนกฎของโปรเจกต์ใน AGENTS.md",
+        model="โมเดลที่ใช้งาน", directory="โฟลเดอร์ทำงาน", help_hint="ดูคำสั่ง",
+        direct="{provider} โดยตรง", gateway="เกตเวย์", scripted="ทดสอบ",
+    ),
+}
 
 
 @cache
@@ -75,7 +131,7 @@ def _desktop_language() -> str:
     return ""
 
 
-def _chinese_messages() -> bool:
+def _banner_text() -> _BannerText:
     language = _desktop_language()
     if not language:
         for key in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
@@ -85,21 +141,25 @@ def _chinese_messages() -> bool:
         try:
             language = locale.getlocale()[0] or ""
         except ValueError:
-            return False
-    # zh_CN、zh-Hant-TW 和 Windows 的 Chinese (Traditional)_Taiwan。
+            language = ""
+    # 兼容 ja-JP、ko_KR.UTF-8 和 Windows 的 Chinese (Traditional)_Taiwan。
     name = language.lower().split(":")[0].split(".")[0].replace("-", "_")
-    return name.split("_")[0] == "zh" or name.startswith("chinese")
+    code = name.split("_")[0].split(" ")[0]
+    aliases = {"chinese": "zh", "japanese": "ja", "korean": "ko", "thai": "th"}
+    return _TEXT.get(aliases.get(code, code), _TEXT["en"])
 
 
-def _english_model_label(model: str) -> str:
+def _model_label(model: str, text: _BannerText) -> str:
     """只处理启动横幅里内置的来源后缀，保留原始型号和自定义名称。"""
+    if text is _TEXT["zh"]:
+        return model
     if model.endswith("（网关）"):
-        return model.removesuffix("（网关）") + " (gateway)"
+        return model.removesuffix("（网关）") + f" ({text.gateway})"
     if model.endswith("（scripted 测试桩）"):
-        return model.removesuffix("（scripted 测试桩）") + " (scripted)"
+        return model.removesuffix("（scripted 测试桩）") + f" ({text.scripted})"
     name, marker, provider = model.rpartition("（直连 ")
     if marker and provider.endswith("）"):
-        return f"{name} ({provider[:-1]} direct)"
+        return f"{name} ({text.direct.format(provider=provider[:-1])})"
     name, marker, region = model.rpartition("（Bedrock（IAM）")
     if marker and region.endswith("）"):
         return f"{name} (Bedrock IAM {region[:-1]})"
@@ -139,17 +199,17 @@ def _tilde(path: str) -> str:
     return path
 
 
-def _box_banner(model: str, workspace: str, width: int) -> str:
+def _box_banner(model: str, workspace: str, width: int, text: _BannerText) -> str:
     #  留 1 列余量：部分终端整行写满会立刻换行，框就断了
     box = width - 1
 
     #  先用原始字形计算列宽，居中后再上色。
     art_inner = len(_ART[0]) + 2
-    if box >= art_inner + 47:  # 右栏至少还剩 40 列，长句不用截
+    if box >= art_inner + 47:  # 字标版右栏至少还剩 40 列
         left_w = art_inner
         mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(_ART)]
     else:
-        left_w = _LEFT_INNER
+        left_w = min(_LEFT_INNER, box - 7 - _MIN_RIGHT)
         mascot = [(row, partial(ui.color256, c), True) for c, row in zip(theme.gradient(), _FEATHERS)]
     right_w = box - left_w - 7
 
@@ -171,28 +231,17 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
 
     #  每行一个 (文本, 上色函数, 是否居中)
     blank = ("", None, False)
-    chinese = _chinese_messages()
-    if chinese:
-        commands = "输入任务后回车  /help 查看命令  /exit 退出"
-        short_commands = "回车执行  /help 帮助  /exit 退出"
-        rules = "把项目规范写进仓库的 AGENTS.md"
-    else:
-        commands = "Type a task and hit Enter  /help  /exit"
-        short_commands = "Enter to run  /help  /exit"
-        rules = "Add project rules to AGENTS.md"
-        model = _english_model_label(model)
-    if _vis(commands) > right_w:
-        commands = short_commands
+    commands = text.commands if _vis(text.commands) <= right_w else text.short_commands
     right = [
-        ("上手提示" if chinese else "Getting started", heading, False),
+        (text.tips, heading, False),
         (commands, None, False),
-        (rules, None, False),
+        (text.rules, None, False),
         blank,
         ("─" * right_w, divider, False),
-        ("当前模型" if chinese else "Current model", heading, False),
+        (text.model, heading, False),
         (model, None, False),
         blank,
-        ("工作目录" if chinese else "Working directory", heading, False),
+        (text.directory, heading, False),
         (_tilde(workspace), None, False),
     ]
 
@@ -216,10 +265,13 @@ def build_banner(model: str, workspace: str, width: int | None = None) -> str:
     """返回完整横幅字符串；width 只在测试时显式传入。"""
     if width is None:
         width = shutil.get_terminal_size().columns
-    if width >= _BOX_MIN:
-        return f"\n{_box_banner(model, workspace, width)}\n"
+    text = _banner_text()
+    help_hint = f"/help {text.help_hint}"
     if width < _MIN_WIDTH:
-        return f"{ui.heading('小羽 · Xiaoyu')} v{__version__}  {ui.secondary('/help 查看命令')}"
+        return f"{ui.heading('小羽 · Xiaoyu')} v{__version__}  {ui.secondary(help_hint)}"
+    model = _model_label(model, text)
+    if width >= _BOX_MIN:
+        return f"\n{_box_banner(model, workspace, width, text)}\n"
 
     with_feathers = width >= _FULL_WIDTH + 2
     rows = []
@@ -230,5 +282,5 @@ def build_banner(model: str, workspace: str, width: int | None = None) -> str:
         rows.append(row)
     art = "\n".join(rows)
     title = ui.heading(f"小羽 · Xiaoyu v{__version__}")
-    meta = ui.secondary(f"模型 {model} · 工作区 {workspace} · /help 查看命令")
+    meta = ui.secondary(f"{text.model} {model} · {text.directory} {workspace} · {help_hint}")
     return f"\n{art}\n\n{title}\n{meta}\n"
