@@ -384,23 +384,28 @@ PRESETS: dict[str, Preset] = {
     #  key 与主机：这把 key 只认 aiplatform.googleapis.com 上的原生接口——2026-12-14 实测
     #  它在 Vertex 的 OpenAI 兼容端点上是 400 / 401（只认 OAuth），所以整家走原生
     #  generateContent，翻译在 gemini.py。
-    #  与 gemini 同名在册：裸名 gemini-4-carbon 先到先得落在 gemini（它排在前面），
-    #  这里是同名兜底；要点名走这一家写 vertex/gemini-4-carbon。
-    #  同日在 gemini-3.8-flash 上实测（`vertex/gemini-3.8-flash` 点名）：流式、并行工具
-    #  调用与结果回传、思考签名回放与占位、收图（四象限四色全中）全通。
-    #  ⚠️ 在册的 gemini-4-carbon 本身**没有实测过**：手头这把 key 调它是 403
-    #  （"requires an eligible paid billing account"），只有 countTokens 通。协议层与
-    #  型号无关，但它的 vision / 推理档位 / 窗口都没有实测数字，按纪律一律不声明
+    #  2026-12-15 在册型号由 gemini-4-carbon 换成 gemini-4-hydrogen：没开通付费计费的账号
+    #  调 gemini-4-carbon 是 403（"requires an eligible paid billing account"），流式接口
+    #  次次如此、非流式偶尔放行一次，开箱就不可用；gemini-4-hydrogen 同一把 key 稳定可用。
+    #  于是两家不再同名：裸名 gemini-4-carbon 只落在 gemini，裸名 gemini-4-hydrogen 落在这里；
+    #  账号有资格的仍可写 vertex/gemini-4-carbon 点名。
+    #  2026-12-15 用真实 key 在 gemini-4-hydrogen 上实测：流式、并行工具调用与结果回传全通
     "vertex": Preset(
         name="vertex",
         base_url="https://aiplatform.googleapis.com/v1/publishers/google",
-        models=("gemini-4-carbon",),
+        models=("gemini-4-hydrogen",),
         key_envs=("GOOGLE_API_KEY",),
         #  GOOGLE_API_KEY 是 Google 多个产品共用的名字（gcloud / Maps / genai）：
         #  不进子进程密钥剥除名单，理由见 Preset.shared_key_envs
         shared_key_envs=("GOOGLE_API_KEY",),
         label="直连 vertex",
+        #  2026-12-15 在 gemini-4-hydrogen 上实测收图：四象限（绿/紫/蓝/橙）四色全中。
+        #  只声明在册型号；前缀点名的其它型号在这一家不声明能看图
+        vision_models=("gemini-4-hydrogen",),
         google_models=(WILDCARD,),
+        #  2026-12-15 逐档实测（thinkingLevel）：minimal 是 400
+        #  （"is not supported by this model"），接口枚举里没有 none
+        effort_levels=(("gemini-4-hydrogen", ("low", "medium", "high", "xhigh", "max")),),
     ),
     "openai": Preset(
         name="openai",
