@@ -102,7 +102,7 @@ def wordmark_row(row: int, text: str) -> str:
     truecolor = os.getenv("COLORTERM", "").lower() in ("truecolor", "24bit")
 
     def color(x: int, y: int) -> str:
-        rgb = theme.wordmark_rgb(x, y)
+        rgb = theme.wordmark_rgb(x, y, len(text))
         if truecolor:
             return "2;%d;%d;%d" % rgb
         # 256 色立方体各通道为 0、95、135、175、215、255，按中点选最近一档。

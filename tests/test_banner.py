@@ -11,8 +11,10 @@ import xiaoyu
 from xiaoyu import theme, ui
 from xiaoyu.banner import (
     _ART,
+    _ART_FULL,
     _BOX_MIN,
     _FEATHERS,
+    _FULL_MIN,
     _MIN_WIDTH,
     _TEXT,
     _model_label,
@@ -51,10 +53,14 @@ class BoxBannerTest(unittest.TestCase):
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
         self.assertEqual(widths, {119})  # width - 1，留一列防终端提前换行
 
-    def test_box_uses_block_art(self):
-        out = build_banner("m", "/tmp/ws", width=140)
-        left = [line.split("│")[1].strip() for line in out.strip("\n").splitlines()[1:-1]]
-        self.assertEqual(left, ["", "", *[row.strip() for row in _ART], "", ""])
+    def test_box_shortens_wordmark_only_when_narrow(self):
+        self.assertEqual(_FULL_MIN, 118)
+        for width, art in ((_BOX_MIN, _ART), (_FULL_MIN - 1, _ART), (_FULL_MIN, _ART_FULL), (200, _ART_FULL)):
+            with self.subTest(width=width):
+                lines = build_banner("m", "/tmp/ws", width=width).strip("\n").splitlines()
+                left = [line.split("│")[1].strip() for line in lines[1:-1]]
+                self.assertEqual(left, ["", "", *[row.strip() for row in art], "", ""])
+                self.assertEqual({_vis(line) for line in lines}, {width - 1})
 
     @patch("xiaoyu.banner._desktop_language", lambda: "zh-Hant-TW")
     def test_box_starts_at_min_width(self):
@@ -112,7 +118,7 @@ class LocalizedBannerTest(unittest.TestCase):
         ]
         for language, tips, model, directory, direct in cases:
             with self.subTest(language=language), patch("xiaoyu.banner._desktop_language", return_value=language):
-                for width in (_BOX_MIN, 128):
+                for width in (_BOX_MIN, _FULL_MIN - 1, _FULL_MIN, 128):
                     out = build_banner("deepseek-flash（直连 deepseek）", "/tmp/项目", width=width)
                     lines = out.strip("\n").splitlines()
                     self.assertEqual(len(lines), 12)
@@ -132,7 +138,7 @@ class LocalizedBannerTest(unittest.TestCase):
         lines = build_banner("m（scripted 测试桩）", "/tmp/ws", width=140).strip().splitlines()
         self.assertEqual([line.split("│")[2].strip() for line in lines[1:-1]], [
             "Premiers pas", "Saisissez une tâche puis appuyez sur Entrée  /help  /exit",
-            "Règles du projet dans AGENTS.md", "", "─" * 114,
+            "Règles du projet dans AGENTS.md", "", "─" * 76,
             "Modèle actuel", "m (simulation)", "", "Répertoire de travail", "/tmp/ws",
         ])
 
@@ -170,10 +176,10 @@ class WordmarkColorTest(unittest.TestCase):
     def test_half_pixels_in_both_layouts(self):
         self.addCleanup(theme.set_mode, theme.mode())
         theme.set_mode("dark")
-        for width in (60, 140):
+        for width, last in ((60, "216;136;250"), (_BOX_MIN, "216;136;250"), (140, "246;147;189")):
             out = build_banner("m", "/ws", width=width)
             self.assertIn("\033[38;2;175;255;242;48;2;164;254;240m▀\033[0m", out)
-            self.assertIn("48;2;216;136;250m▀", out)
+            self.assertIn(f"48;2;{last}m▀", out)
 
     @patch.dict("os.environ", COLORTERM="")
     @patch.object(ui, "_ENABLED", True)
@@ -194,7 +200,7 @@ class LegacyTiersTest(unittest.TestCase):
         labels.append("global.amazon.ergo-1.0（Bedrock（IAM）ap-northeast-1）")
         for language, text in _TEXT.items():
             with patch("xiaoyu.banner._desktop_language", return_value=language):
-                for width in (_MIN_WIDTH, _BOX_MIN - 1, _BOX_MIN, 120):
+                for width in (_MIN_WIDTH, _BOX_MIN - 1, _BOX_MIN, _FULL_MIN - 1, _FULL_MIN):
                     for label in labels:
                         with self.subTest(language=language, width=width, label=label):
                             self.assertIn(_model_label(label, text), build_banner(label, "/ws", width=width))
@@ -228,10 +234,14 @@ class LegacyTiersTest(unittest.TestCase):
         self.assertEqual(_BOX_MIN, 80)
 
     def test_wordmark_layout(self):
-        # 每一列只要有一行落笔就算占用，检查 X、Y 两个字母的宽度和留白。
-        self.assertEqual([_vis(row) for row in _ART], [18] * 6)
-        columns = "".join(" " if all(c == " " for c in col) else "#" for col in zip(*_ART))
-        self.assertEqual(columns, "########  ########")
+        # 每一列只要有一行落笔就算占用，检查每个字母的宽度和留白。
+        for art, expected in (
+            (_ART, "########  ########"),
+            (_ART_FULL, "########   ##   ########   ########  ########   ########"),
+        ):
+            self.assertEqual([_vis(row) for row in art], [len(expected)] * 6)
+            columns = "".join(" " if all(c == " " for c in col) else "#" for col in zip(*art))
+            self.assertEqual(columns, expected)
 
 
 if __name__ == "__main__":

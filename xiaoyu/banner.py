@@ -1,11 +1,11 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
-宽终端是圆角框分栏：标题嵌在上边框，左栏居中放 XY 块字，
-右栏随系统语言展示上手提示、当前模型与工作目录。右栏放不下完整的模型来源时不分栏，
-模型与目录改放块字下方，由终端自然折行，不截断。字标使用真彩色渐变，兼容 256 色。
-一次性执行模式不打横幅，不干扰管道输出。
+宽终端是圆角框分栏：标题嵌在上边框，左栏居中放 XIAOYU 块字，
+右栏随系统语言展示上手提示、当前模型与工作目录。全名会挤窄右栏时块字缩成 XY；
+缩了仍放不下完整的模型来源就不分栏，模型与目录改放块字下方，由终端自然折行，不截断。
+字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，不干扰管道输出。
 
-降级三档：宽 = 圆角框分栏；中 = 块字 + 羽毛；窄 = 单行。
+降级四档：宽 = 分栏 + XIAOYU；较宽 = 分栏 + XY；中 = XY + 羽毛；窄 = 单行。
 """
 
 from __future__ import annotations
@@ -21,7 +21,17 @@ from pathlib import Path
 
 from . import __version__, theme, ui
 
-#  XY 字标，6 行 × 18 列。用上下半块画斜笔，行尾留白参与居中。
+#  XIAOYU 字标，6 行 × 56 列。用上下半块画斜笔和圆角，行尾留白参与居中。
+_ART_FULL = (
+    "██    ██   ██    ▄████▄     ▄████▄   ██    ██   ██    ██",
+    "▀██  ██▀   ██   ██▀  ▀██   ██▀  ▀██  ██    ██   ██    ██",
+    " ▀████▀    ██   ██    ██   ██    ██  ▀██  ██▀   ██    ██",
+    " ▄████▄    ██   ████████   ██    ██   ▀████▀    ██    ██",
+    "▄██  ██▄   ██   ██    ██   ██▄  ▄██     ██      ██▄  ▄██",
+    "██    ██   ██   ██    ██    ▀████▀      ██       ▀████▀ ",
+)
+
+#  宽度不够时的缩写 XY，6 行 × 18 列
 _ART = (
     "██    ██  ██    ██",
     "▀██  ██▀  ██    ██",
@@ -45,10 +55,10 @@ _GAP = "  "
 #  再窄就不画图形，退到单行
 _MIN_WIDTH = 60
 #  分栏：左栏就是块字；右栏至少 54 列，放得下带区域的 Bedrock 型号全称。
-#  另有 7 列边框与内边距、1 列防折行余量，合计正好 80 列
-_LEFT_INNER = len(_ART[0])
+#  另有 7 列边框与内边距、1 列防折行余量：XY 从 80 列起分栏，XIAOYU 从 118 列起
 _MIN_RIGHT = 54
-_BOX_MIN = _LEFT_INNER + _MIN_RIGHT + 8
+_BOX_MIN = len(_ART[0]) + _MIN_RIGHT + 8
+_FULL_MIN = len(_ART_FULL[0]) + _MIN_RIGHT + 8
 
 
 @dataclass(frozen=True)
@@ -254,8 +264,9 @@ def _box_banner(model: str, workspace: str, width: int, text: _BannerText) -> st
     box = width - 1
 
     #  先用原始字形计算列宽，居中后再上色。
-    left_w = _LEFT_INNER
-    mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(_ART)]
+    art = _ART_FULL if width >= _FULL_MIN else _ART
+    left_w = len(art[0])
+    mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(art)]
     right_w = box - left_w - 7
 
     def cell(plain: str, w: int, style=None, center: bool = False) -> str:

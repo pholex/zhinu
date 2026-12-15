@@ -162,9 +162,9 @@ _WORDMARK = (
 )
 
 
-def wordmark_rgb(x: int, y: int) -> tuple[int, int, int]:
-    """18 × 12 像素字标，横向约占色带的八成，纵向约占两成。"""
-    position = min(1.0, x / 22 + y / 53) * (len(_WORDMARK) - 1)
+def wordmark_rgb(x: int, y: int, width: int) -> tuple[int, int, int]:
+    """width × 12 像素字标，横向约占色带的八成，纵向约占两成。"""
+    position = min(1.0, x / (width * 5 // 4) + y / 53) * (len(_WORDMARK) - 1)
     index = min(int(position), len(_WORDMARK) - 2)
     fraction = position - index
     brightness = 0.62 if mode() == "light" else 1.0
