@@ -25,13 +25,12 @@ class BoxBannerTest(unittest.TestCase):
         out = build_banner("deepseek-flash", "/tmp/ws", width=100)
         self.assertIn("╭─", out)
         self.assertIn("╰", out)
-        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}", out)
         self.assertNotIn("新特性", out)
         self.assertNotIn("README", out)
         lines = out.strip("\n").splitlines()
         self.assertEqual(len(lines), 12)
         self.assertNotIn("欢迎回来", out)
-        self.assertIn("织码如羽 · a harness coding agent", lines[9].split("│")[1])
+        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  织码如羽 · a harness coding agent", lines[0])
         right = [line.split("│")[2].strip() for line in lines[1:-1]]
         self.assertEqual(right[0], "上手提示")
         self.assertEqual(right[1:4], [
@@ -54,7 +53,8 @@ class BoxBannerTest(unittest.TestCase):
 
     def test_box_very_wide_uses_block_art(self):
         out = build_banner("m", "/tmp/ws", width=140)
-        self.assertIn(_ART[0], out)
+        left = [line.split("│")[1].strip() for line in out.strip("\n").splitlines()[1:-1]]
+        self.assertEqual(left, ["", "", *[row.strip() for row in _ART], "", ""])
 
     def test_box_starts_at_min_width(self):
         out = build_banner("m", "/tmp/ws", width=_BOX_MIN)
@@ -92,7 +92,7 @@ class LegacyTiersTest(unittest.TestCase):
         self.assertNotIn("╭", out)
         self.assertIn(_ART[0], out)
         self.assertIn(_FEATHERS[0], out)
-        self.assertIn(xiaoyu.__version__, out)
+        self.assertIn(f"小羽 · Xiaoyu v{xiaoyu.__version__}  织码如羽", out)
         self.assertIn("deepseek-flash", out)
         self.assertIn("/tmp/ws", out)
         self.assertIn("/help", out)

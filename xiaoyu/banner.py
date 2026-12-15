@@ -1,6 +1,6 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
-宽终端是圆角框分栏：标题嵌在上边框，左栏展示图形和标语，
+宽终端是圆角框分栏：标题和标语嵌在上边框，左栏居中展示图形，
 右栏展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
 块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
 不干扰管道输出。
@@ -47,7 +47,7 @@ _MIN_WIDTH = 60
 _FULL_WIDTH = len(_ART[0]) + len(_GAP) + max(len(row) for row in _FEATHERS)
 #  圆角框 + 左右两栏放得下的最小终端宽；再窄退回块字
 _BOX_MIN = 80
-#  羽毛版左栏内宽：羽毛居中，标语一行放得下
+#  羽毛版左栏内宽
 _LEFT_INNER = 40
 
 
@@ -116,13 +116,6 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
 
     #  每行一个 (文本, 上色函数, 是否居中)
     blank = ("", None, False)
-    left = [
-        blank,
-        *mascot,
-        blank,
-        (_TAGLINE, ui.secondary, True),
-        blank,
-    ]
     commands = "输入任务后回车  /help 查看命令  /exit 退出"
     if _vis(commands) > right_w:
         commands = "回车执行  /help 帮助  /exit 退出"
@@ -139,8 +132,14 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
         (_tilde(workspace), None, False),
     ]
 
-    title = f" 小羽 · Xiaoyu v{__version__} "
-    top = frame("╭─") + heading(title) + frame("─" * (box - 3 - _vis(title)) + "╮")
+    gap = len(right) - len(mascot)
+    above = gap // 2
+    left = [blank] * above + mascot + [blank] * (gap - above)
+
+    title = f" 小羽 · Xiaoyu v{__version__}  "
+    tagline = f"{_TAGLINE} "
+    rule = "─" * (box - 3 - _vis(title) - _vis(tagline))
+    top = frame("╭─") + heading(title) + ui.secondary(tagline) + frame(rule + "╮")
     edge, mid = frame("│"), divider("│")
     rows = [
         f"{edge} {cell(lp, left_w, ls, lc)} {mid} {cell(rp, right_w, rs, rc)} {edge}"
@@ -167,6 +166,6 @@ def build_banner(model: str, workspace: str, width: int | None = None) -> str:
             row += _GAP + ui.color256(_banner_color("banner.feather"), _FEATHERS[i])
         rows.append(row)
     art = "\n".join(rows)
-    title = ui.heading("小羽 · Xiaoyu") + "  " + ui.secondary(f"{_TAGLINE} · v{__version__}")
+    title = ui.heading(f"小羽 · Xiaoyu v{__version__}") + "  " + ui.secondary(_TAGLINE)
     meta = ui.secondary(f"模型 {model} · 工作区 {workspace} · /help 查看命令")
     return f"\n{art}\n\n{title}\n{meta}\n"
