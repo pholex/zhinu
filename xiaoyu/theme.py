@@ -155,7 +155,24 @@ _DARK: dict[str, Style] = {
     "banner.divider": Style(color=24),
 }
 
-#  横幅块字的逐行渐变（天空 → 深海）
+#  字标按半格像素从左上向右下渐变，羽毛仍按行取色。
+_WORDMARK = (
+    (175, 255, 242), (74, 247, 220), (36, 223, 255), (78, 172, 255),
+    (135, 123, 255), (213, 135, 255), (255, 150, 171),
+)
+
+
+def wordmark_rgb(x: int, y: int) -> tuple[int, int, int]:
+    """56 × 12 像素字标，横向约占色带的八成，纵向约占两成。"""
+    position = min(1.0, x / 70 + y / 53) * (len(_WORDMARK) - 1)
+    index = min(int(position), len(_WORDMARK) - 2)
+    fraction = position - index
+    brightness = 0.62 if mode() == "light" else 1.0
+    start, end = _WORDMARK[index:index + 2]
+    r, g, b = (round((a + (b - a) * fraction) * brightness) for a, b in zip(start, end))
+    return r, g, b
+
+
 _DARK_GRADIENT = (159, 123, 87, 81, 75, 69)
 
 #  浅色终端：白底上基础色不可用——黄近乎隐形、亮青发灰。全部换成压深的 256 色。
@@ -232,7 +249,7 @@ def tokens() -> list[str]:
 
 
 def gradient() -> tuple[int, ...]:
-    """横幅块字的逐行渐变色号。"""
+    """横幅羽毛的逐行渐变色号。"""
     return _GRADIENTS[_mode]
 
 

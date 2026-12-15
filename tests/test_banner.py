@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import xiaoyu
+from xiaoyu import theme, ui
 from xiaoyu.banner import (
     _ART,
     _BOX_MIN,
@@ -54,6 +56,25 @@ class BoxBannerTest(unittest.TestCase):
         self.assertIn("╭─", out)
         widths = {_vis(line) for line in out.strip("\n").splitlines()}
         self.assertEqual(widths, {_BOX_MIN - 1})
+
+
+class WordmarkColorTest(unittest.TestCase):
+    @patch.dict("os.environ", COLORTERM="truecolor")
+    @patch.object(ui, "_ENABLED", True)
+    def test_half_pixels_in_both_layouts(self):
+        self.addCleanup(theme.set_mode, theme.mode())
+        theme.set_mode("dark")
+        for width in (60, 140):
+            out = build_banner("m", "/ws", width=width)
+            self.assertIn("\033[38;2;175;255;242;48;2;164;254;240m▀\033[0m", out)
+            self.assertIn("48;2;246;147;189m▀", out)
+
+    @patch.dict("os.environ", COLORTERM="")
+    @patch.object(ui, "_ENABLED", True)
+    def test_palette_fallback(self):
+        out = build_banner("m", "/ws", width=140)
+        self.assertIn(";48;5;", out)
+        self.assertNotIn("38;2;", out)
 
 
 class LegacyTiersTest(unittest.TestCase):

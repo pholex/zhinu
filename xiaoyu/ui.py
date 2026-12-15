@@ -16,6 +16,7 @@ import re
 import shutil
 import sys
 import unicodedata
+from bisect import bisect_right
 
 from . import theme
 
@@ -92,6 +93,33 @@ def color256(code: int, text: str) -> str:
     if not _ENABLED:
         return text
     return f"\033[38;5;{code}m{text}\033[0m"
+
+
+def wordmark_row(row: int, text: str) -> str:
+    """用一个字符的前景和背景分别显示上下两个像素。"""
+    if not _ENABLED:
+        return text
+    truecolor = os.getenv("COLORTERM", "").lower() in ("truecolor", "24bit")
+
+    def color(x: int, y: int) -> str:
+        rgb = theme.wordmark_rgb(x, y)
+        if truecolor:
+            return "2;%d;%d;%d" % rgb
+        # 256 色立方体各通道为 0、95、135、175、215、255，按中点选最近一档。
+        r, g, b = (bisect_right((48, 115, 155, 195, 235), v) for v in rgb)
+        return f"5;{16 + 36 * r + 6 * g + b}"
+
+    pieces = []
+    y = row * 2
+    for x, block in enumerate(text):
+        if block == " ":
+            pieces.append(" ")
+        elif block == "█":
+            pieces.append(f"\033[38;{color(x, y)};48;{color(x, y + 1)}m▀\033[0m")
+        else:
+            pixel_y = y + 1 if block == "▄" else y
+            pieces.append(f"\033[38;{color(x, pixel_y)}m{block}\033[0m")
+    return "".join(pieces)
 
 
 def display_width(text: str) -> int:

@@ -2,8 +2,7 @@
 
 宽终端是圆角框分栏：标题嵌在上边框，左栏欢迎语 +
 吉祥物 + 标语，右栏上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
-块字，一般宽时放两片羽毛。配色沿用由浅入深的天蓝渐变（256 色，现代终端
-包括 Windows Terminal 都认）——羽毛的意象；一次性执行模式不打横幅，
+块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
 不干扰管道输出。
 
 降级四档：宽 = 圆角框分栏；中 = 块字 + 羽毛；窄 = 只保块字；再窄 = 单行。
@@ -14,6 +13,7 @@ from __future__ import annotations
 import getpass
 import os
 import shutil
+from functools import partial
 from pathlib import Path
 
 from . import __version__, theme, ui
@@ -27,8 +27,6 @@ _ART = (
     "▄██  ██▄   ██   ██    ██   ██▄  ▄██     ██      ██▄  ▄██",
     "██    ██   ██   ██    ██    ▀████▀      ██       ▀████▀ ",
 )
-#  逐行渐变（天空 → 深海）住在 theme 里：浅色终端上淡天蓝会糊在白底上，
-#  得整体压深。取色在调用时进行，这样 set_mode() 之后打的横幅立刻跟上。
 
 #  两片羽毛（小羽的"羽"）：中档终端跟在块字后面退居背景，
 #  圆角框模式则升格为左栏吉祥物（配渐变色）
@@ -91,12 +89,14 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
     #  留 1 列余量：部分终端整行写满会立刻换行，框就断了
     box = width - 1
 
-    #  左栏吉祥物：够宽放 XIAOYU 块字，不够放羽毛（都配天蓝渐变）
+    #  先用原始字形计算列宽，居中后再上色。
     art_inner = len(_ART[0]) + 2
     if box >= art_inner + 47:  # 右栏至少还剩 40 列，长句不用截
-        left_w, mascot = art_inner, tuple(zip(theme.gradient(), _ART))
+        left_w = art_inner
+        mascot = [(row, partial(ui.wordmark_row, i), True) for i, row in enumerate(_ART)]
     else:
-        left_w, mascot = _LEFT_INNER, tuple(zip(theme.gradient(), _FEATHERS))
+        left_w = _LEFT_INNER
+        mascot = [(row, partial(ui.color256, c), True) for c, row in zip(theme.gradient(), _FEATHERS)]
     right_w = box - left_w - 7
 
     def cell(plain: str, w: int, style=None, center: bool = False) -> str:
@@ -126,7 +126,7 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
         blank,
         (f"欢迎回来，{user}！" if user else "欢迎回来！", ui.heading, True),
         blank,
-        *[(row, (lambda t, c=c: ui.color256(c, t)), True) for c, row in mascot],
+        *mascot,
         blank,
         (_TAGLINE, ui.secondary, True),
         blank,
@@ -168,10 +168,10 @@ def build_banner(model: str, workspace: str, width: int | None = None) -> str:
 
     with_feathers = width >= _FULL_WIDTH + 2
     rows = []
-    for color, line, feather in zip(theme.gradient(), _ART, _FEATHERS):
-        row = ui.color256(color, line)
+    for i, line in enumerate(_ART):
+        row = ui.wordmark_row(i, line)
         if with_feathers:
-            row += _GAP + ui.color256(_banner_color("banner.feather"), feather)
+            row += _GAP + ui.color256(_banner_color("banner.feather"), _FEATHERS[i])
         rows.append(row)
     art = "\n".join(rows)
     title = ui.heading("小羽 · Xiaoyu") + "  " + ui.secondary(f"{_TAGLINE} · v{__version__}")
