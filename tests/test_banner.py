@@ -93,7 +93,7 @@ class BoxBannerTest(unittest.TestCase):
             with self.subTest(language=language), patch.dict(os.environ, LANG=language):
                 self.assertIn("当前模型", build_banner("m", "/ws", width=120))
         with patch.dict(os.environ, LC_MESSAGES="fr_FR", LANG="zh_CN"):
-            self.assertIn("m (gateway)", build_banner("m（网关）", "/ws", width=120))
+            self.assertIn("m (passerelle)", build_banner("m（网关）", "/ws", width=120))
             with patch.dict(os.environ, LC_ALL="zh_HK.UTF-8"):
                 self.assertIn("当前模型", build_banner("m", "/ws", width=120))
 
@@ -101,6 +101,13 @@ class BoxBannerTest(unittest.TestCase):
 class LocalizedBannerTest(unittest.TestCase):
     def test_localized_box(self):
         cases = [
+            ("fr-CA", "Premiers pas", "Modèle actuel", "Répertoire de travail", "en direct"),
+            ("de_DE.UTF-8", "Erste Schritte", "Aktuelles Modell", "Arbeitsverzeichnis", "direkt"),
+            ("es-MX", "Primeros pasos", "Modelo actual", "Directorio de trabajo", "directo"),
+            ("it-IT", "Primi passi", "Modello attuale", "Cartella di lavoro", "diretto"),
+            ("ru_RU", "Начало работы", "Текущая модель", "Рабочий каталог", "напрямую"),
+            ("id-ID", "Panduan awal", "Model saat ini", "Direktori kerja", "langsung"),
+            ("vi_VN", "Bắt đầu", "Mô hình hiện tại", "Thư mục làm việc", "trực tiếp"),
             ("ja-JP", "使い方", "使用中のモデル", "作業ディレクトリ", "直接接続"),
             ("ko_KR.UTF-8", "시작하기", "사용 중인 모델", "작업 디렉터리", "직접 연결"),
             ("th-TH", "เริ่มต้นใช้งาน", "โมเดลที่ใช้งาน", "โฟลเดอร์ทำงาน", "โดยตรง"),
@@ -122,6 +129,15 @@ class LocalizedBannerTest(unittest.TestCase):
                     self.assertEqual(right[9], "/tmp/项目")
                     self.assertNotIn("…", out)
 
+    @patch("xiaoyu.banner._desktop_language", lambda: "fr-FR")
+    def test_french_wide_panel(self):
+        lines = build_banner("m（scripted 测试桩）", "/tmp/ws", width=140).strip().splitlines()
+        self.assertEqual([line.split("│")[2].strip() for line in lines[1:-1]], [
+            "Premiers pas", "Saisissez une tâche puis appuyez sur Entrée  /help  /exit",
+            "Règles du projet dans AGENTS.md", "", "─" * 74,
+            "Modèle actuel", "m (simulation)", "", "Répertoire de travail", "/tmp/ws",
+        ])
+
     def test_thai_marks_do_not_take_an_extra_column(self):
         self.assertEqual(_vis("เริ่มต้นใช้งาน"), 10)
 
@@ -132,7 +148,16 @@ class LocalizedBannerTest(unittest.TestCase):
             ("Japanese_Japan", "コマンド一覧"),
             ("Korean_Korea", "명령어 목록"),
             ("Thai_Thailand", "ดูคำสั่ง"),
-            ("de_DE", "Help"),
+            ("German_Germany", "Hilfe"),
+            ("French_France", "Aide"),
+            ("Spanish_Spain", "Ayuda"),
+            ("Italian_Italy", "Aiuto"),
+            ("Russian_Russia", "Справка"),
+            ("Indonesian_Indonesia", "Bantuan"),
+            ("Vietnamese_Vietnam", "Trợ giúp"),
+            ("pt-BR", "Help"),
+            ("ar", "Help"),
+            ("hi-IN", "Help"),
         ]
         for language, hint in cases:
             with self.subTest(language=language), patch.dict(os.environ, LANG=language):

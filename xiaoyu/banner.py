@@ -84,6 +84,55 @@ _TEXT = {
         model="Current model", directory="Working directory", help_hint="Help",
         direct="{provider} direct", gateway="gateway", scripted="scripted",
     ),
+    "fr": _BannerText(
+        tips="Premiers pas", commands="Saisissez une tâche puis appuyez sur Entrée  /help  /exit",
+        short_commands="Entrée pour lancer  /help  /exit",
+        rules="Règles du projet dans AGENTS.md",
+        model="Modèle actuel", directory="Répertoire de travail", help_hint="Aide",
+        direct="{provider} en direct", gateway="passerelle", scripted="simulation",
+    ),
+    "de": _BannerText(
+        tips="Erste Schritte", commands="Aufgabe eingeben und Enter drücken  /help  /exit",
+        short_commands="Mit Enter starten  /help  /exit",
+        rules="Projektregeln in AGENTS.md festlegen",
+        model="Aktuelles Modell", directory="Arbeitsverzeichnis", help_hint="Hilfe",
+        direct="{provider} direkt", gateway="Gateway", scripted="Testmodus",
+    ),
+    "es": _BannerText(
+        tips="Primeros pasos", commands="Escribe una tarea y pulsa Enter  /help  /exit",
+        short_commands="Enter para ejecutar  /help  /exit",
+        rules="Reglas del proyecto en AGENTS.md",
+        model="Modelo actual", directory="Directorio de trabajo", help_hint="Ayuda",
+        direct="{provider} directo", gateway="pasarela", scripted="simulación",
+    ),
+    "it": _BannerText(
+        tips="Primi passi", commands="Scrivi un compito e premi Invio  /help  /exit",
+        short_commands="Invio per eseguire  /help  /exit",
+        rules="Regole del progetto in AGENTS.md",
+        model="Modello attuale", directory="Cartella di lavoro", help_hint="Aiuto",
+        direct="{provider} diretto", gateway="gateway", scripted="simulazione",
+    ),
+    "ru": _BannerText(
+        tips="Начало работы", commands="Введите задачу и нажмите Enter  /help  /exit",
+        short_commands="Enter для запуска  /help  /exit",
+        rules="Правила проекта в AGENTS.md",
+        model="Текущая модель", directory="Рабочий каталог", help_hint="Справка",
+        direct="{provider} напрямую", gateway="шлюз", scripted="тестовый режим",
+    ),
+    "id": _BannerText(
+        tips="Panduan awal", commands="Ketik tugas lalu tekan Enter  /help  /exit",
+        short_commands="Enter untuk memulai  /help  /exit",
+        rules="Tulis aturan proyek di AGENTS.md",
+        model="Model saat ini", directory="Direktori kerja", help_hint="Bantuan",
+        direct="{provider} langsung", gateway="gerbang", scripted="simulasi",
+    ),
+    "vi": _BannerText(
+        tips="Bắt đầu", commands="Nhập yêu cầu rồi nhấn Enter  /help  /exit",
+        short_commands="Nhấn Enter để chạy  /help  /exit",
+        rules="Ghi quy tắc dự án vào AGENTS.md",
+        model="Mô hình hiện tại", directory="Thư mục làm việc", help_hint="Trợ giúp",
+        direct="{provider} trực tiếp", gateway="cổng", scripted="mô phỏng",
+    ),
     "ja": _BannerText(
         tips="使い方", commands="タスクを入力して Enter  /help コマンド一覧  /exit 終了",
         short_commands="タスクを入力して Enter  /help  /exit",
@@ -145,7 +194,11 @@ def _banner_text() -> _BannerText:
     # 兼容 ja-JP、ko_KR.UTF-8 和 Windows 的 Chinese (Traditional)_Taiwan。
     name = language.lower().split(":")[0].split(".")[0].replace("-", "_")
     code = name.split("_")[0].split(" ")[0]
-    aliases = {"chinese": "zh", "japanese": "ja", "korean": "ko", "thai": "th"}
+    aliases = {
+        "chinese": "zh", "japanese": "ja", "korean": "ko", "thai": "th",
+        "french": "fr", "german": "de", "spanish": "es", "italian": "it",
+        "russian": "ru", "indonesian": "id", "vietnamese": "vi",
+    }
     return _TEXT.get(aliases.get(code, code), _TEXT["en"])
 
 
