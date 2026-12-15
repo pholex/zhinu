@@ -1,7 +1,7 @@
 """启动横幅：进 REPL 时的门面。零依赖纯 ANSI，窄终端自动降级。
 
 宽终端是圆角框分栏：标题嵌在上边框，左栏居中展示图形，
-右栏展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
+右栏随系统语言用中文或英文展示上手提示、当前模型与工作目录。特别宽时左栏放 XIAOYU
 块字，一般宽时放两片羽毛。字标使用真彩色渐变，兼容 256 色。一次性执行模式不打横幅，
 不干扰管道输出。
 
@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import locale
 import os
 import shutil
-from functools import partial
+import subprocess
+import sys
+from functools import cache, partial
 from pathlib import Path
 
 from . import __version__, theme, ui
@@ -47,6 +50,60 @@ _FULL_WIDTH = len(_ART[0]) + len(_GAP) + max(len(row) for row in _FEATHERS)
 _BOX_MIN = 80
 #  羽毛版左栏内宽
 _LEFT_INNER = 40
+
+
+@cache
+def _desktop_language() -> str:
+    """桌面显示语言可能与终端区域设置不同。窗口缩放重绘时复用首次查询。"""
+    if sys.platform == "darwin":
+        try:
+            languages = subprocess.check_output(
+                ["/usr/bin/defaults", "read", "-g", "AppleLanguages"],
+                stderr=subprocess.DEVNULL, timeout=1, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return languages.partition(",")[0].strip('() \t\r\n"')
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            language_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            return locale.windows_locale.get(language_id, "")
+        except (ImportError, AttributeError, OSError):
+            return ""
+    return ""
+
+
+def _chinese_messages() -> bool:
+    language = _desktop_language()
+    if not language:
+        for key in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+            if language := os.environ.get(key):
+                break
+    if not language:
+        try:
+            language = locale.getlocale()[0] or ""
+        except ValueError:
+            return False
+    # zh_CN、zh-Hant-TW 和 Windows 的 Chinese (Traditional)_Taiwan。
+    name = language.lower().split(":")[0].split(".")[0].replace("-", "_")
+    return name.split("_")[0] == "zh" or name.startswith("chinese")
+
+
+def _english_model_label(model: str) -> str:
+    """只处理启动横幅里内置的来源后缀，保留原始型号和自定义名称。"""
+    if model.endswith("（网关）"):
+        return model.removesuffix("（网关）") + " (gateway)"
+    if model.endswith("（scripted 测试桩）"):
+        return model.removesuffix("（scripted 测试桩）") + " (scripted)"
+    name, marker, provider = model.rpartition("（直连 ")
+    if marker and provider.endswith("）"):
+        return f"{name} ({provider[:-1]} direct)"
+    name, marker, region = model.rpartition("（Bedrock（IAM）")
+    if marker and region.endswith("）"):
+        return f"{name} (Bedrock IAM {region[:-1]})"
+    return model
 
 
 def _banner_color(token: str) -> int:
@@ -114,19 +171,28 @@ def _box_banner(model: str, workspace: str, width: int) -> str:
 
     #  每行一个 (文本, 上色函数, 是否居中)
     blank = ("", None, False)
-    commands = "输入任务后回车  /help 查看命令  /exit 退出"
+    chinese = _chinese_messages()
+    if chinese:
+        commands = "输入任务后回车  /help 查看命令  /exit 退出"
+        short_commands = "回车执行  /help 帮助  /exit 退出"
+        rules = "把项目规范写进仓库的 AGENTS.md"
+    else:
+        commands = "Type a task and hit Enter  /help  /exit"
+        short_commands = "Enter to run  /help  /exit"
+        rules = "Add project rules to AGENTS.md"
+        model = _english_model_label(model)
     if _vis(commands) > right_w:
-        commands = "回车执行  /help 帮助  /exit 退出"
+        commands = short_commands
     right = [
-        ("上手提示", heading, False),
+        ("上手提示" if chinese else "Getting started", heading, False),
         (commands, None, False),
-        ("把项目规范写进仓库的 AGENTS.md", None, False),
+        (rules, None, False),
         blank,
         ("─" * right_w, divider, False),
-        ("当前模型", heading, False),
+        ("当前模型" if chinese else "Current model", heading, False),
         (model, None, False),
         blank,
-        ("工作目录", heading, False),
+        ("工作目录" if chinese else "Working directory", heading, False),
         (_tilde(workspace), None, False),
     ]
 
