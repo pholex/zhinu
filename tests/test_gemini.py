@@ -13,6 +13,7 @@ from xiaoyu.errors import ContentFiltered, StreamFailed
 from xiaoyu.responses import REASONING_KEY
 
 MODEL = "gemini-4-carbon"
+VERTEX_MODEL = "gemini-4-hydrogen"
 TOOLS = [{
     "type": "function",
     "function": {
@@ -326,7 +327,7 @@ class TestWiring(unittest.TestCase):
 
     def test_preset_registers_with_google_api_key_only(self):
         preset = providers.PRESETS["vertex"]
-        self.assertEqual(preset.models, (MODEL,))
+        self.assertEqual(preset.models, (VERTEX_MODEL,))
         self.assertEqual(preset.key_envs, ("GOOGLE_API_KEY",))
         self.assertEqual(preset.google_models, ("*",))
         self.assertNotIn("GOOGLE_API_KEY", providers.PRESETS["gemini"].key_envs)
@@ -340,15 +341,23 @@ class TestWiring(unittest.TestCase):
         self.assertEqual(preset.signature_models, ())
         self.assertFalse(preset.base_url.rstrip("/").endswith("/openai"))
 
-    def test_bare_name_resolves_to_gemini_and_vertex_is_the_backup(self):
+    def test_bare_names_resolve_to_their_own_provider(self):
         from tests.test_providers import config, isolated_env
 
         with isolated_env({"GEMINI_API_KEY": "g-" + "k" * 6, "GOOGLE_API_KEY": "v-" + "k" * 6}):
             registry = providers.build(config(base_url=""))
             route = registry.resolve(MODEL)
             self.assertEqual((route.provider, route.client.protocol_for(MODEL)), ("gemini", responses.GOOGLE))
-            self.assertEqual([r.provider for r in registry.backups(MODEL)], ["vertex"])
+            #  两家在册型号不同名：谁也不是谁的兜底
+            self.assertEqual(registry.backups(MODEL), [])
+            route = registry.resolve(VERTEX_MODEL)
+            self.assertEqual((route.provider, route.client.protocol_for(VERTEX_MODEL)),
+                             ("vertex", responses.GOOGLE))
+            self.assertEqual(registry.backups(VERTEX_MODEL), [])
+            #  不在册的型号仍可按前缀点名走 Vertex
             self.assertEqual(registry.resolve("vertex/" + MODEL).provider, "vertex")
+        self.assertEqual(providers.accepted_efforts("vertex", VERTEX_MODEL),
+                         ("low", "medium", "high", "xhigh", "max"))
         order = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
         #  实测不认的档位就近换成认的，别换来一个 400
         self.assertEqual(providers.effort_for("gemini", MODEL, "xhigh", order), "max")

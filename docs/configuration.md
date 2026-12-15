@@ -41,10 +41,10 @@ Google 有两种互不通用的 key，键名分开：`GEMINI_API_KEY` 是 Gemini
 用于 gemini 直连、深度研究与 `gemini` 搜索后端；`GOOGLE_API_KEY` 是 Vertex AI 快速模式的 key，
 用于 vertex 直连与 `vertex` 搜索后端。`GOOGLE_API_KEY` 不再作为 `GEMINI_API_KEY` 的别名。
 
-gemini 与 vertex 两家直连都走 Google 原生的 `generateContent` 接口，内置型号都是
-`gemini-4-carbon`：裸名 `gemini-4-carbon` 走 gemini（`GEMINI_API_KEY`），要走 Vertex 写
-`vertex/gemini-4-carbon`。同一把 key 能调的其它型号同样用前缀点名，例如
-`--model gemini/gemini-3.8-flash`。Vertex 上型号是否可用取决于这把 key 所在账号的计费状态与
+gemini 与 vertex 两家直连都走 Google 原生的 `generateContent` 接口，内置型号各不相同：
+gemini 是 `gemini-4-carbon`（`GEMINI_API_KEY`），vertex 是 `gemini-4-hydrogen`
+（`GOOGLE_API_KEY`），写裸名即可。同一把 key 能调的其它型号用前缀点名，例如
+`--model gemini/gemini-3.8-flash`、`--model vertex/gemini-4-carbon`。Vertex 上型号是否可用取决于这把 key 所在账号的计费状态与
 地区，不满足时服务端返回 403；Vertex 快速模式的 key 在 Vertex 的 OpenAI 兼容端点上不可用。`GOOGLE_API_KEY` 是 Google 多个产品共用的名字，不会从子进程环境里剥除。
 
 每家走哪种 wire 协议（chat completions / Responses / Anthropic Messages）、哪些型号能看图，都是按型号内置好的，不用管。
