@@ -155,8 +155,8 @@ _DARK: dict[str, Style] = {
     "banner.divider": Style(color=24),
 }
 
-#  深色背景从天蓝经过标题蓝（39）落到外框蓝（31）。
-_DARK_GRADIENT = (117, 81, 39, 39, 32, 31)
+#  深色背景从冰青过渡到标题蓝，底部也比外框亮。
+_DARK_GRADIENT = (159, 123, 87, 81, 45, 39)
 
 #  浅色终端：白底上基础色不可用——黄近乎隐形、亮青发灰。全部换成压深的 256 色。
 _LIGHT: dict[str, Style] = {
