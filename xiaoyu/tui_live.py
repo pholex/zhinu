@@ -64,7 +64,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from rich.text import Text
 
-from . import attention, keys, modes, suggest, theme, ui
+from . import attention, gitsafe, keys, modes, suggest, theme, ui
 from .agent import Agent
 from .errors import Interrupted, auth_hint
 from .tui import USER_MARK, NoticeCapture, Tui, search_select
@@ -1335,8 +1335,13 @@ def _git_facts(workspace: str) -> str:
     """「分支 +增 −删」，不在仓库里或 git 不可用时是空串。"""
 
     def git(*argv: str) -> str:
+        #  每次重画状态栏都会跑：仓库自带的 core.fsmonitor、diff.external 等
+        #  不能借机执行（见 gitsafe），和 @ 补全那次 ls-files 同一条规矩
+        command, env = gitsafe.prepare(list(argv), workspace)
         done = subprocess.run(
-            ["git", "-C", workspace, *argv],
+            command,
+            cwd=workspace,
+            env=env,
             capture_output=True,
             timeout=2,
             stdin=subprocess.DEVNULL,
