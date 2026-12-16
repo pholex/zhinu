@@ -118,6 +118,25 @@ def decode_config_text(raw: bytes, *, strict: bool = False) -> str:
     return raw.decode("utf-8", errors)
 
 
+def append_line(path: Path, line: str) -> None:
+    """往文本文件末尾追加一行。
+
+    文件原先不是以换行结尾时（记事本、`printf` 写出来的常这样）先另起一行：
+    直接接上去会把新的一行粘在原来最后一行的尾巴上——规则文件里就是两条规则
+    并成一条谁也不认识的东西，原来那条 deny 就此失效，还没有任何提示。
+    """
+    lead = ""
+    with contextlib.suppress(OSError):
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() > 0:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) not in (b"\n", b"\r"):
+                    lead = "\n"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"{lead}{line}\n")
+
+
 def write_atomic(
     path: Path, data: str | bytes, *, private: bool = False, encoding: str = "utf-8",
     check_writable: bool = False,

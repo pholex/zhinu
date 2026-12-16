@@ -1138,8 +1138,7 @@ class Permissions:
             raise ValueError(reason)
         path = user_rules_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{rule}\n")
+        fsguard.append_line(path, str(rule))
         self.rules.append(rule)
         return path
 
