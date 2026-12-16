@@ -19,7 +19,7 @@ import json
 import unittest
 from pathlib import Path
 
-from xiaoyu import command_check, mcp_guard, permissions
+from xiaoyu import command_check, mcp_guard, permissions, tools
 
 _CORPUS_DIR = Path(__file__).resolve().parent / "fixtures" / "command_corpus"
 
@@ -40,6 +40,7 @@ _GUARDS = {
     "dangerous": lambda case: command_check.dangerous_command(case["cmd"]),
     "privileged": lambda case: command_check.privileged_command(case["cmd"]),
     "remote": lambda case: command_check.remote_command(case["cmd"]),
+    "hardline": lambda case: tools.hardline_violation(case["cmd"]),
     "admission": lambda case: mcp_guard.admission_violation(
         case["cmd"], case.get("args", []), case.get("env", {})
     ),

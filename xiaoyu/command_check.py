@@ -1029,6 +1029,75 @@ def remote_command(command: str) -> str | None:
     return _scan_command(command, _remote_hit)
 
 
+def hardline_command(command: str) -> tuple[str | None, bool]:
+    """(硬红线原因, 是否每一段都读懂了)。
+
+    按剥开之后的 argv 判，不在原文上配正则：`rm -R -f /`、`rm -rf "/"`、
+    `sudo bash -c 'rm -rf /'` 都是同一件事，而 `echo rm -rf /`、
+    `git commit -m '说明 mkfs 用法'`、写进文档的一行 `rm -rf /` 都不是命令。
+    没读懂（分不出词、嵌套过深）时第二项为 False，由调用方决定要不要退回字面规则。
+    """
+    budget = _Budget()
+    try:
+        reason = _scan_script(command, 0, _hardline_hit, budget)
+    except _TooComplex:
+        return None, False
+    return reason, not budget.unparsed
+
+
+#  dd 往这些设备写不毁任何东西
+_HARMLESS_DEVICES = frozenset({"null", "zero", "full", "stdout", "stderr", "tty", "random", "urandom"})
+#  rm 的目标：根目录或家目录本身，以及它们的全部内容
+_ROOT_TARGETS = frozenset({"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*"})
+_SLASHES = re.compile(r"/{2,}")
+
+
+def _hardline_hit(name: str, argv: list[str]) -> str | None:
+    if name == "mkfs" or name.startswith("mkfs."):
+        return "格式化文件系统（mkfs）"
+    if name == "dd":
+        for arg in argv[1:]:
+            if arg.startswith("of=/dev/"):
+                device = arg[len("of=/dev/"):]
+                if device not in _HARMLESS_DEVICES and not device.startswith("fd/"):
+                    return "dd 直写块设备"
+        return None
+    if name == "rm" and _rm_is_recursive(argv[1:]) and any(
+        _root_target(arg) for arg in _rm_operands(argv[1:])
+    ):
+        return "rm 递归删除根目录或家目录"
+    return None
+
+
+def _rm_is_recursive(args: list[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            return False
+        if len(arg) > 2 and "--recursive".startswith(arg):
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and ("r" in arg[1:] or "R" in arg[1:]):
+            return True
+    return False
+
+
+def _rm_operands(args: list[str]) -> list[str]:
+    """rm 的操作数：`--` 之后全是，之前不以 - 开头的是（GNU 允许选项写在后面）。"""
+    if "--" in args:
+        cut = args.index("--")
+        return [arg for arg in args[:cut] if not arg.startswith("-")] + args[cut + 1:]
+    return [arg for arg in args if not arg.startswith("-")]
+
+
+def _root_target(arg: str) -> bool:
+    target = _SLASHES.sub("/", arg.replace("${HOME}", "$HOME"))
+    #  `/.`、`~/.` 指的还是那个目录本身
+    while target.endswith("/.") and len(target) > 2:
+        target = target[:-1]
+    if target == "/.":
+        target = "/"
+    return target in _ROOT_TARGETS
+
+
 def any_layer(command: str, predicate) -> bool:
     """命令的任意一层是否满足 `predicate(name, argv)`。
 
