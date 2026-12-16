@@ -146,6 +146,14 @@ class ScanUnreleasedTest(unittest.TestCase):
             (repo / "docs" / "internal" / "n.md").write_text("尚未发布\n", encoding="utf-8")
             self.assertEqual(release.scan_unreleased(repo), ["README.md:2: 功能 X 尚未发布"])
 
+    def test_scans_the_chinese_readme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs").mkdir()
+            (repo / "README.md").write_text("fine\n", encoding="utf-8")
+            (repo / "README.zh-CN.md").write_text("功能 Y 尚未发布\n", encoding="utf-8")
+            self.assertEqual(release.scan_unreleased(repo), ["README.zh-CN.md:1: 功能 Y 尚未发布"])
+
 
 class SdkVersionTest(unittest.TestCase):
     def test_committed_sdk_version_matches_kernel(self):
