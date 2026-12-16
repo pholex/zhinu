@@ -31,4 +31,4 @@ python -m unittest -v                  # 再看：应该全绿
 
 改动落在 `~/xiaoyu-first-task/mathutil.py`，这不是 git 仓库，直接看文件。
 想每一步都由你点头：`xiaoyu --mode default "$(cat prompt.txt)"`；想一步都不许它动、先看
-计划：`--mode plan`。模式说明见仓库 README「模式：放手程度你定」。
+计划：`--mode plan`。模式说明见 [docs/security.md](../../docs/security.md#模式与沙箱)「模式与沙箱」。

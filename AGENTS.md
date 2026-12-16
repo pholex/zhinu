@@ -107,7 +107,8 @@ id 精确到文件，在哪个目录跑都找得到；记录可能含用户隐�
   流程用例里真实请求一次（暂不建模就登记进 `BACKLOG`）。serve 新 publish 一种事件 kind，
   要在 `serve_models.py` 加对应模型，否则 kind 对账用例失败。
 - **加一个斜杠命令**：`cli.py` 的 `SLASH_COMMANDS` 加键值 → `handle_slash` 实现 →
-  要给 ACP 客户端用就进 `acp.py` 的 `_ACP_COMMANDS` → README「用」一节的 REPL 行补上。
+  要给 ACP 客户端用就进 `acp.py` 的 `_ACP_COMMANDS` → 日常高频的才进两份 README
+  的「常用命令」表（`README.md` 与 `README.zh-CN.md` 各补一行）。
 
 ## 发版
 
