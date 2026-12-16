@@ -424,8 +424,25 @@ def escalation_notice(args: object) -> list[str]:
 
 
 def fit(value: object, reserve: int = 0, width: int | None = None) -> str:
-    """按终端实际宽度压成一行（`preview` 的自适应版）。"""
-    return preview(value, budget(reserve, width))
+    """按终端实际宽度压成一行（`preview` 的自适应版）。
+
+    预算是**列**不是字符：全角字符一个占两列，按字符数截的话，一行中文能超出
+    终端一倍、照样折行。`preview` 的 limit 仍按字符算——它也用来限制进上下文、
+    进日志的长度，那些地方数的就是字符。
+    """
+    columns = budget(reserve, width)
+    text = strip_sequences(str(value).replace("\n", "⏎"))
+    if display_width(text) <= columns:
+        return text
+    kept: list[str] = []
+    used = 0
+    for ch in text:
+        step = display_width(ch)
+        if used + step > columns - 1:
+            break
+        kept.append(ch)
+        used += step
+    return "".join(kept) + "…"
 
 
 def matches_query(text: str, query: str) -> bool:
