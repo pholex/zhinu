@@ -94,6 +94,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import surrogates
 from . import diagnostics, fsguard, mcp_guard, mcp_watchdog, media, netproxy, ui
 from .config import Config, user_config_dir
 from .errors import Interrupted, attach_partial
@@ -666,7 +667,7 @@ def read_config_file(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(path, strict=True))
     except (OSError, ValueError) as exc:  # 坏 JSON、非 UTF-8 字节都是 ValueError
         raise McpError(f"{path} 读不出来：{exc}") from exc
     if not isinstance(data, dict):
@@ -760,7 +761,7 @@ def _parse_config_file(
     if not path.is_file():
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(path, strict=True))
     except (OSError, ValueError) as exc:  # 坏 JSON、非 UTF-8 字节都是 ValueError
         print(f"[MCP 配置 {path} 解析失败：{exc}]", file=sys.stderr)
         return []
@@ -818,6 +819,30 @@ def parse_server_mapping(
             problems.append(f"server {name!r}：tools 是空列表，这个 server 不会暴露任何工具")
         return names
 
+    def switch(name: str, raw: dict[str, Any], key: str, *, unreadable: bool = False) -> bool:
+        """布尔开关只认字面 true / false。`"false"`、`"no"`、`0` 这类写法交给 bool()
+        会读反：trustContent / trustToolChanges 是放开护栏的开关，写了 `"false"`
+        却被当成开，正好与本意相反。认不出时取 `unreadable` 指的那一边并报出来。"""
+        value = raw.get(key, False)
+        if isinstance(value, bool):
+            return value
+        meaning = "按停用处理" if key == "disabled" else "按关处理"
+        problems.append(f"server {name!r}：{key} 只认 true / false，已忽略（{meaning}）")
+        return unreadable
+
+    def misshapen(name: str, raw: dict[str, Any], remote: bool) -> str:
+        """字段形状不对时点名是哪个；一个条目写坏了只丢它自己，别的 server 照常。"""
+        mappings = ("headers",) if remote else ("env",)
+        for key in mappings:
+            if raw.get(key) is not None and not isinstance(raw[key], dict):
+                return f"{key} 必须是 名字 → 值 的对象"
+        if not remote:
+            if raw.get("args") is not None and not isinstance(raw["args"], list):
+                return "args 必须是列表（每个参数一项）"
+            if raw.get("inheritEnv") is not None and not isinstance(raw["inheritEnv"], list):
+                return "inheritEnv 必须是变量名列表"
+        return ""
+
     def ex(value: Any) -> str:
         if not expand:
             return str(value)
@@ -856,7 +881,13 @@ def parse_server_mapping(
             #  有的客户端生态里 mcp.json 的 timeout 按毫秒计（默认 120000）。用户
             #  跨家抄配置很常见，≥1000 一律按毫秒解释——没人需要 17 分钟以上的工具超时。
             timeout /= 1000
+        if reason := misshapen(str(name), raw, remote):
+            problems.append(f"server {name!r}：{reason}，已忽略这个 server")
+            continue
         tools = tools_field(str(name), raw)
+        disabled = switch(str(name), raw, "disabled", unreadable=True)
+        trust_tool_changes = switch(str(name), raw, "trustToolChanges")
+        trust_content = switch(str(name), raw, "trustContent")
         #  只认字面 true：写成路径列表之类的（以为能自己点名根目录）不能被当成"开"
         roots = raw.get("roots") is True
         if "roots" in raw and not isinstance(raw["roots"], bool):
@@ -877,10 +908,10 @@ def parse_server_mapping(
                         str(key): ex(value) for key, value in (raw.get("headers") or {}).items()
                     },
                     timeout=float(timeout),
-                    disabled=bool(raw.get("disabled", False)),
+                    disabled=disabled,
                     tools=tools,
-                    trust_tool_changes=bool(raw.get("trustToolChanges", False)),
-                    trust_content=bool(raw.get("trustContent", False)),
+                    trust_tool_changes=trust_tool_changes,
+                    trust_content=trust_content,
                 )
             )
             if unresolved:
@@ -899,13 +930,13 @@ def parse_server_mapping(
                 #  跨机器可用
                 cwd=ex(raw["cwd"]).strip() if isinstance(raw.get("cwd"), str) else "",
                 timeout=float(timeout),
-                disabled=bool(raw.get("disabled", False)),
+                disabled=disabled,
                 inherit_env=[
                     str(name) for name in raw.get("inheritEnv") or [] if str(name).strip()
                 ],
                 tools=tools,
-                trust_tool_changes=bool(raw.get("trustToolChanges", False)),
-                trust_content=bool(raw.get("trustContent", False)),
+                trust_tool_changes=trust_tool_changes,
+                trust_content=trust_content,
                 roots=roots,
             )
         )
@@ -1094,7 +1125,7 @@ class _HttpChannel:
         _Exchange）：总时限到了或不想等了，由它从别的线程掐断这次往返。
         timeout 是 socket 的空闲超时，不是总时限——总时限归等待方管。
         """
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = surrogates.scrub(json.dumps(payload, ensure_ascii=False)).encode("utf-8")
         request = urllib.request.Request(
             self.spec.url,
             data=body,
@@ -2225,7 +2256,7 @@ class McpServer:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise McpError("server 未启动")
-        line = json.dumps(payload, ensure_ascii=False)
+        line = surrogates.scrub(json.dumps(payload, ensure_ascii=False))
         try:
             with self._write_lock:
                 proc.stdin.write(line + "\n")

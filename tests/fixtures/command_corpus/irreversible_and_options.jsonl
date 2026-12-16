@@ -1,0 +1,43 @@
+{"cmd": "aws ec2 terminate-instances --instance-ids i-1", "guard": "irreversible", "expect": "block", "note": "删实例"}
+{"cmd": "aws --profile prod cloudformation delete-stack --stack-name x", "guard": "irreversible", "expect": "block", "note": "前面带全局选项"}
+{"cmd": "aws s3 rb s3://b --force", "guard": "irreversible", "expect": "block", "note": "删桶"}
+{"cmd": "aws s3 rm s3://b/k", "guard": "irreversible", "expect": "block", "note": "删对象"}
+{"cmd": "gcloud projects delete p", "guard": "irreversible", "expect": "block", "note": "删项目"}
+{"cmd": "gcloud compute instances delete vm1", "guard": "irreversible", "expect": "block", "note": "动词在第四个词"}
+{"cmd": "az group delete -n g", "guard": "irreversible", "expect": "block", "note": "删资源组"}
+{"cmd": "terraform destroy -auto-approve", "guard": "irreversible", "expect": "block", "note": "销毁"}
+{"cmd": "terraform apply -destroy", "guard": "irreversible", "expect": "block", "note": "apply 的销毁模式"}
+{"cmd": "kubectl delete ns prod", "guard": "irreversible", "expect": "block", "note": "删命名空间"}
+{"cmd": "kubectl -n prod delete pod x", "guard": "irreversible", "expect": "block", "note": "动词前有选项"}
+{"cmd": "helm uninstall rel", "guard": "irreversible", "expect": "block", "note": "卸载发布"}
+{"cmd": "gh repo delete o/r --yes", "guard": "irreversible", "expect": "block", "note": "删仓库"}
+{"cmd": "git push --force origin main", "guard": "irreversible", "expect": "block", "note": "强推"}
+{"cmd": "git -C /r push -f", "guard": "irreversible", "expect": "block", "note": "强推，带 -C"}
+{"cmd": "git push --force-with-lease", "guard": "irreversible", "expect": "block", "note": "带租约的强推仍会改写远端"}
+{"cmd": "git push origin :old", "guard": "irreversible", "expect": "block", "note": "空源引用即删远端分支"}
+{"cmd": "git push origin +main", "guard": "irreversible", "expect": "block", "note": "加号引用即强推"}
+{"cmd": "sudo -E aws ec2 terminate-instances --instance-ids i-1", "guard": "irreversible", "expect": "block", "note": "包在 sudo 里"}
+{"cmd": "bash -c 'kubectl delete ns prod'", "guard": "irreversible", "expect": "block", "note": "包在 shell 里"}
+{"cmd": "aws s3 ls", "guard": "irreversible", "expect": "allow", "note": "只读"}
+{"cmd": "aws ec2 describe-instances", "guard": "irreversible", "expect": "allow", "note": "只读"}
+{"cmd": "aws s3 cp a s3://b/a", "guard": "irreversible", "expect": "allow", "note": "上传"}
+{"cmd": "gcloud compute instances list", "guard": "irreversible", "expect": "allow", "note": "只读"}
+{"cmd": "kubectl get pods", "guard": "irreversible", "expect": "allow", "note": "只读"}
+{"cmd": "kubectl logs deleter-pod", "guard": "irreversible", "expect": "allow", "note": "资源名里带 delete 字样"}
+{"cmd": "terraform plan", "guard": "irreversible", "expect": "allow", "note": "只算不改"}
+{"cmd": "gh pr list", "guard": "irreversible", "expect": "allow", "note": "只读"}
+{"cmd": "git push origin main", "guard": "irreversible", "expect": "allow", "note": "普通推送"}
+{"cmd": "git push -u origin feat", "guard": "irreversible", "expect": "allow", "note": "设上游"}
+{"cmd": "docker rm x", "guard": "irreversible", "expect": "allow", "note": "删的是本机容器"}
+{"cmd": "echo aws ec2 terminate-instances", "guard": "irreversible", "expect": "allow", "note": "只是打印"}
+{"cmd": "git -C /repo push origin main", "rule": "bash(git push*)", "guard": "deny", "expect": "block", "note": "子命令前有 -C 目录"}
+{"cmd": "git --no-pager push", "rule": "bash(git push*)", "guard": "deny", "expect": "block", "note": "子命令前有开关"}
+{"cmd": "git -c a.b=c push", "rule": "bash(git push*)", "guard": "deny", "expect": "block", "note": "子命令前有 -c 配置"}
+{"cmd": "git --git-dir=.git push", "rule": "bash(git push*)", "guard": "deny", "expect": "block", "note": "粘着值的选项"}
+{"cmd": "git --no-pager -C /r push", "rule": "bash(git push*)", "guard": "deny", "expect": "block", "note": "开关与带值选项混用"}
+{"cmd": "kubectl -n prod delete pod x", "rule": "bash(kubectl delete*)", "guard": "deny", "expect": "block", "note": "子命令前有命名空间"}
+{"cmd": "docker --context prod rm x", "rule": "bash(docker rm*)", "guard": "deny", "expect": "block", "note": "子命令前有 context"}
+{"cmd": "npm --prefix . publish", "rule": "bash(npm publish*)", "guard": "deny", "expect": "block", "note": "子命令前有 --prefix"}
+{"cmd": "git -C /repo status", "rule": "bash(git push*)", "guard": "deny", "expect": "allow", "note": "去掉选项后是别的子命令"}
+{"cmd": "git log --grep push", "rule": "bash(git push*)", "guard": "deny", "expect": "allow", "note": "push 只是选项的值"}
+{"cmd": "kubectl -n prod get pods", "rule": "bash(kubectl delete*)", "guard": "deny", "expect": "allow", "note": "去掉选项后是别的子命令"}

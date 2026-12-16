@@ -107,6 +107,7 @@ except ImportError:  # pragma: no cover - 没装 [serve] 时 create_app 会先�
     WebSocket = Any  # type: ignore[assignment,misc]
     WebSocketDisconnect = Exception  # type: ignore[assignment,misc]
 
+from . import surrogates
 from . import serve_history, serve_catalog, serve_weaves, serve_commands, serve_contests, serve_fleets, serve_fleet_controls, serve_weave_controls, serve_fleet_commands, artifact_views, serve_artifacts
 
 from . import serve_ownership
@@ -2875,7 +2876,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
                     return
                 for item in session.since(cursor, 500):
                     cursor = item["seq"] + 1
-                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+                    yield f"data: {surrogates.scrub(json.dumps(item, ensure_ascii=False))}\n\n"
                     idle = 0.0
                 caught_up = session.next_seq <= cursor
                 if not follow and caught_up and not session.busy:

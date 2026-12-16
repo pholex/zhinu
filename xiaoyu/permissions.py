@@ -209,6 +209,8 @@ def _runner_pattern_reason(tokens: list[str], depth: int) -> str | None:
 _MULTIWORD_PREFIXES = frozenset({
     "git", "npm", "pnpm", "yarn", "cargo", "docker", "kubectl", "pip", "pip3",
     "uv", "go", "poetry", "gh", "brew", "conda", "make",
+    #  云厂商与基础设施的 CLI：第二个词是服务或资源组，`aws s3` 与 `aws iam` 不是一类
+    "aws", "gcloud", "az", "aliyun", "terraform", "helm",
 })
 
 #  会话授权不给键的命令头：透传 wrapper（含批量执行器 xargs）/ 会把参数当脚本跑的
@@ -250,6 +252,13 @@ _GLOBAL_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
              frozenset()),
     "go": (frozenset(), frozenset()),
     "conda": (frozenset(), frozenset()),
+    "aws": (frozenset({"--no-cli-pager", "--no-paginate", "--debug"}),
+            frozenset({"--profile", "--region", "--output"})),
+    "gcloud": (_COMMON_FLAGS, frozenset({"--project", "--account", "--configuration"})),
+    "az": (frozenset(), frozenset()),
+    "aliyun": (frozenset(), frozenset({"--profile", "--region"})),
+    "terraform": (frozenset(), frozenset()),
+    "helm": (frozenset({"--debug"}), frozenset({"-n", "--namespace", "--kube-context"})),
 }
 _GLOBAL_OPTIONS["pip3"] = _GLOBAL_OPTIONS["pip"]
 _MAKE_JOBS = re.compile(r"-j\d+$")
@@ -445,6 +454,10 @@ def command_keys(command: str) -> tuple[str, ...] | None:
     command = command.strip()
     if not command or command_check.dangerous_command(command):
         return None
+    #  删云上资源、强推这类撤不回来的操作不进会话授权：在 `aws s3 ls` 上答过
+    #  "本会话允许"，不该连 `aws s3 rb` 也一并放行
+    if command_check.irreversible_command(command):
+        return None
     argvs = _plain_argvs(command)
     if argvs is None:
         return None
@@ -535,6 +548,8 @@ def suggest_allow_rule(name: str, args: dict, workspace: Path) -> Rule | None:
 
     command = str(args.get("command", "")).strip()
     if not command or command_check.dangerous_command(command):
+        return None
+    if command_check.irreversible_command(command):
         return None
     spec = _bash_prefix_spec(command, strict=True)
     if spec is None:
@@ -723,7 +738,7 @@ def _parse_rules_file(path: Path) -> tuple[list[Rule], list[RuleTest]]:
         fsguard.require_regular(path)
         #  坏字节不该让整份规则作废：里面的 deny 是用户明令禁止的事，
         #  能认出来的行照常生效
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = fsguard.read_config_text(path)
     except (FileNotFoundError, NotADirectoryError):
         return [], []
     except OSError as exc:
@@ -925,10 +940,14 @@ class Permissions:
             #  可能就写了路径）
             #  末尾补一个空格再配一次：`curl *` 写的是"任何 curl"，不带参数的 `curl`、
             #  参数要等 xargs 运行时才接上的 `… | xargs curl` 都在它的本意之内
+            #  命令名与子命令之间插了全局选项的也算：`git -C /repo push`、
+            #  `kubectl -n prod delete pod x` 跑的还是规则点名的那条
             def literal(base: str, argv: list[str]) -> bool:
+                views = [argv, *command_check.without_leading_options(argv)]
                 return any(
                     fnmatch.fnmatch(text, spec) or fnmatch.fnmatch(text + " ", spec)
-                    for text in (" ".join([base, *argv[1:]]), " ".join(argv))
+                    for view in views
+                    for text in (" ".join([base, *view[1:]]), " ".join(view))
                 )
 
             if command_check.any_layer(command, literal):
@@ -1138,8 +1157,7 @@ class Permissions:
             raise ValueError(reason)
         path = user_rules_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{rule}\n")
+        fsguard.append_line(path, str(rule))
         self.rules.append(rule)
         return path
 

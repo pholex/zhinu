@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
+from . import surrogates
 from . import (
     background,
     diagnostics,
@@ -3240,6 +3241,8 @@ class Agent:
 
     def _record(self, message: dict[str, Any]) -> None:
         """消息入历史的唯一入口：同时写会话日志。"""
+        #  半个代理对进了历史，之后每一轮的请求体和日志都编不了码（见 surrogates）
+        surrogates.scrub_value(message)
         self.messages.append(message)
         if self.session_log:
             self.session_log.append(message)
@@ -5903,6 +5906,7 @@ class Agent:
         #  编号最大 ≠ 最近在写（带 id 的分片可以把写入点拉回旧格），续错格
         #  就是把 arguments 拼成一坨坏 JSON
         last_index: int | None = max(pending) if pending else None
+        held_half = ""
         for chunk in self._events_of(stream):
             #  库层嵌入：宿主的 interrupt() 在这个边界被发现。抛
             #  Interrupted（KeyboardInterrupt 子类）复用 _stream_once 里
@@ -5996,7 +6000,11 @@ class Agent:
                 continue
 
             if delta.content:
-                self.emit(TextDelta(delta.content))
+                #  一个字符被拆进前后两片时，前半个先扣着：单独交给界面是个编不了码的字符。
+                #  入历史的仍是原样分片，拼起来之后由 _record 合回去
+                shown, held_half = surrogates.split_trailing_high(held_half + delta.content)
+                if shown:
+                    self.emit(TextDelta(surrogates.scrub(shown)))
                 content_parts.append(delta.content)
             if refusal := getattr(delta, "refusal", None):
                 #  模型自己说的"这个我不能帮"走的是单独的字段，不在 content 里。
@@ -6410,7 +6418,9 @@ class Agent:
         raw_args = call["function"]["arguments"] or "{}"
 
         try:
-            args = json.loads(raw_args)
+            #  参数里写成转义的半个代理对（"\ud83d"）解出来就是孤立代理项：
+            #  拿去拼路径、喂钩子、发给 MCP server 都会在编码时抛
+            args = surrogates.scrub_value(json.loads(raw_args))
         except json.JSONDecodeError as exc:
             if self._length_truncated:
                 #  这次回复撞了长度上限：参数不是写坏了，是没写完。"请给出合法

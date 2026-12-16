@@ -41,6 +41,7 @@ _GUARDS = {
     "privileged": lambda case: command_check.privileged_command(case["cmd"]),
     "remote": lambda case: command_check.remote_command(case["cmd"]),
     "hardline": lambda case: tools.hardline_violation(case["cmd"]),
+    "irreversible": lambda case: command_check.irreversible_command(case["cmd"]),
     "admission": lambda case: mcp_guard.admission_violation(
         case["cmd"], case.get("args", []), case.get("env", {})
     ),

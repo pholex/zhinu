@@ -298,6 +298,43 @@ class SwitchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(_git_facts(folder), "")
 
+    @unittest.skipIf(sys.platform == "win32", "用 sh 脚本当探针")
+    def test_git_facts_does_not_run_programs_named_by_the_repository(self) -> None:
+        #  状态栏每次重画都跑 git：仓库自己的配置点名的程序不能跟着执行
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        from xiaoyu.tui_live import _git_facts
+
+        if shutil.which("git") is None:
+            self.skipTest("没有 git")
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder) / "repo"
+            repo.mkdir()
+            marker = Path(folder) / "ran"
+            probe = Path(folder) / "probe.sh"
+            probe.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+            probe.chmod(0o755)
+
+            def git(*argv: str) -> None:
+                subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True,
+                               stdin=subprocess.DEVNULL)
+
+            git("init", "-q", "-b", "main")
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            git("add", "a.txt")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init")
+            (repo / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
+            git("config", "core.fsmonitor", str(probe))
+            git("config", "diff.external", str(probe))
+            marker.unlink(missing_ok=True)
+
+            facts = _git_facts(str(repo))
+
+            self.assertIn("main", facts)
+            self.assertFalse(marker.exists(), "仓库配置里的程序被执行了")
+
     def test_frontend_keeps_the_table_driven_keys(self) -> None:
         #  新前端只多出打断 / 退出（Ctrl-C 与信号）和作答中的 Esc，其余按键仍来自按键表
         from pathlib import Path
