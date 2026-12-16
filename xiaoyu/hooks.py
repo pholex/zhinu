@@ -394,6 +394,8 @@ class HookEngine:
         self.hooks = hooks
         self.workspace = workspace
         self._notify = notify or (lambda text: None)
+        #  已经提醒过"慢"的钩子：同一条只说一次
+        self._slow_told: set[str] = set()
 
     def has(self, event: str) -> bool:
         return any(hook.event == event for hook in self.hooks)
@@ -433,6 +435,7 @@ class HookEngine:
                 hook.matches(tool_name) or (also and hook.matches(also))
             ):
                 continue
+            began = time.monotonic()
             try:
                 code, stdout, stderr = _run(hook, body, self.workspace, stop_requested)
             except subprocess.TimeoutExpired:
@@ -441,12 +444,15 @@ class HookEngine:
             except OSError as exc:
                 self._failed(hook, f"执行失败（{exc}）", reasons)
                 continue
+            self._note_slow(hook, event, time.monotonic() - began)
             for name, output in (("stdout", stdout), ("stderr", stderr)):
                 if output.truncated:
                     self._notify(f"[hook {name} 超过 {_OUTPUT_KEEP_BYTES} 字节，已截断保留头尾：{hook.command}]")
             if code == 2:
                 reason = (stderr.text().strip() if stderr.nonblank else
-                          stdout.text().strip() if stdout.nonblank else "（hook 未给出理由）")
+                          #  没给理由时至少点名是哪条：挂了好几条钩子的人不该靠猜
+                          stdout.text().strip() if stdout.nonblank else
+                          f"（hook 未给出理由：{clip_command(hook.command)}）")
                 reasons.append(clip_reason(reason))
             elif code != 0:
                 self._failed(hook, f"退出码 {code}（既非 0 放行也非 2 拦截）", reasons)
@@ -468,6 +474,21 @@ class HookEngine:
             notice="\n".join(notices),
         )
 
+    def _note_slow(self, hook: Hook, event: str, seconds: float) -> None:
+        """挂在工具调用上的钩子跑得慢时提醒一次。
+
+        工具类钩子每次调用都跑，一条两三秒的钩子摊到一轮几十次调用上就是几分钟，
+        而屏幕上看到的只是"小羽变慢了"。收尾、会话起止这些一轮一次的事件不提醒
+        ——在那里跑测试、跑检查本来就是慢的，那是用法不是毛病。
+        """
+        if event not in TOOL_EVENTS or seconds < _SLOW_SECONDS or hook.command in self._slow_told:
+            return
+        self._slow_told.add(hook.command)
+        self._notify(
+            f"[hook 这次跑了 {seconds:.1f} 秒，它在每次工具调用时都会跑："
+            f"{clip_command(hook.command)}]"
+        )
+
     def _failed(self, hook: Hook, what: str, reasons: list[str]) -> None:
         """钩子自己坏了：默认放行并告警；on_failure = block 的改记一条拦截理由。
 
@@ -486,6 +507,24 @@ class HookEngine:
 _REASON_CAP = 4_000
 #  开头留这么多（第一条报错通常在最前），其余额度给结尾（汇总通常在最后）
 _REASON_HEAD = 1_200
+
+
+#  工具类钩子单次超过这么久就提醒（每条钩子只提醒一次）
+_SLOW_SECONDS = 3.0
+#  提示里点名钩子时命令最多显示多长
+_COMMAND_SHOWN = 120
+
+
+def clip_command(command: str) -> str:
+    """点名钩子用的短写：命令可能是一整段内联脚本。
+
+    留头留尾：开头是解释器，认得出是哪条的那部分（脚本名）通常在最后。
+    """
+    line = " ".join(command.split())
+    if len(line) <= _COMMAND_SHOWN:
+        return line
+    head = _COMMAND_SHOWN // 3
+    return f"{line[:head]}…{line[-(_COMMAND_SHOWN - head - 1):]}"
 
 
 def clip_reason(text: str) -> str:
