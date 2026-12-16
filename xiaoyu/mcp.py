@@ -94,6 +94,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import surrogates
 from . import diagnostics, fsguard, mcp_guard, mcp_watchdog, media, netproxy, ui
 from .config import Config, user_config_dir
 from .errors import Interrupted, attach_partial
@@ -1094,7 +1095,7 @@ class _HttpChannel:
         _Exchange）：总时限到了或不想等了，由它从别的线程掐断这次往返。
         timeout 是 socket 的空闲超时，不是总时限——总时限归等待方管。
         """
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = surrogates.scrub(json.dumps(payload, ensure_ascii=False)).encode("utf-8")
         request = urllib.request.Request(
             self.spec.url,
             data=body,
@@ -2225,7 +2226,7 @@ class McpServer:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise McpError("server 未启动")
-        line = json.dumps(payload, ensure_ascii=False)
+        line = surrogates.scrub(json.dumps(payload, ensure_ascii=False))
         try:
             with self._write_lock:
                 proc.stdin.write(line + "\n")

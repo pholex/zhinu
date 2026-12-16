@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import surrogates
 from . import __version__, fsguard, media
 from .config import user_config_dir
 
@@ -574,9 +575,11 @@ class SessionLog:
         停写兜底吞掉，进程收了 SIGTERM 却接着跑（实测）。现在 fd 只有一个
         所有者，finally 里关一次。换行照旧按平台（原先文本模式的换行转换）。
         """
-        data = "".join(
+        #  事件记录（错误文本、工具摘要）不经 Agent._record，这里再兜一层：
+        #  编码失败会从这里穿出去，而调用方已经把消息放进内存历史了
+        data = surrogates.scrub("".join(
             json.dumps(record, ensure_ascii=False) + os.linesep for record in records
-        ).encode("utf-8")
+        )).encode("utf-8")
         try:
             _ensure_private_dir(self.path.parent)
             fd = _open_private(self.path, os.O_WRONLY | os.O_APPEND)

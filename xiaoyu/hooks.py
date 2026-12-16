@@ -81,6 +81,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import surrogates
 from .background import kill_tree, mark_group_leader, TERM_GRACE_SECONDS
 from .config import user_config_dir
 from .errors import Interrupted
@@ -420,10 +421,12 @@ class HookEngine:
         reasons: list[str] = []
         outputs: list[str] = []
         notices: list[str] = []
-        body = json.dumps(
+        #  编不了码的话写 stdin 的线程会抛、钩子拿到空输入——默认的失败即放行
+        #  就成了"带半个代理对的调用不过钩子"
+        body = surrogates.scrub(json.dumps(
             {"event": event, "workspace": str(self.workspace), **payload},
             ensure_ascii=False,
-        )
+        ))
         stop_requested = getattr(_call_scope, "stop", None)
         for hook in self.hooks:
             if hook.event != event or not (

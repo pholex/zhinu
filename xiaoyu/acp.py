@@ -173,6 +173,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, TextIO
 
+from . import surrogates
 from . import __version__, errors, folder_trust, fsguard, mcp, mcp_guard, media, modes, ui
 from .config import EFFORT_LEVELS, Config, MissingConfig, load_dotenv, user_env_path
 from .permissions import Permissions, suggest_allow_rule, suggest_deny_rule
@@ -1363,7 +1364,7 @@ class AcpServer:
 
     def _send(self, message: dict[str, Any]) -> None:
         with self._write_lock:
-            self._stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+            self._stdout.write(surrogates.scrub(json.dumps(message, ensure_ascii=False)) + "\n")
             self._stdout.flush()
 
     def _notify(self, method: str, params: dict[str, Any]) -> None:
