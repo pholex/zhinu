@@ -1337,17 +1337,8 @@ def _git_facts(workspace: str) -> str:
     def git(*argv: str) -> str:
         #  每次重画状态栏都会跑：仓库自带的 core.fsmonitor、diff.external 等
         #  不能借机执行（见 gitsafe），和 @ 补全那次 ls-files 同一条规矩
-        command, env = gitsafe.prepare(list(argv), workspace)
-        done = subprocess.run(
-            command,
-            cwd=workspace,
-            env=env,
-            capture_output=True,
-            timeout=2,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-        return done.stdout.decode("utf-8", errors="replace").strip() if done.returncode == 0 else ""
+        done = gitsafe.run(list(argv), workspace, timeout=2)
+        return done.stdout.strip() if done.returncode == 0 else ""
 
     try:
         branch = git("rev-parse", "--abbrev-ref", "HEAD")

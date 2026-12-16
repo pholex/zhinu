@@ -40,11 +40,10 @@ def review(workspace: Path, command: str) -> str:
     """HEAD 只是供人核对的当前检出点，不能冒充任意 refspec 的源提交。"""
     head = '未知'
     try:
-        argv, env = gitsafe.prepare(['rev-parse', '--verify', 'HEAD'], workspace)
-        value = subprocess.run(argv, cwd=workspace, env=env, capture_output=True,
-                               timeout=3, check=True).stdout.strip()
-        if re.fullmatch(rb'[0-9a-f]{40,64}', value):
-            head = value[:12].decode('ascii')
+        done = gitsafe.run(['rev-parse', '--verify', 'HEAD'], workspace, timeout=3)
+        value = done.stdout.strip() if done.returncode == 0 else ''
+        if re.fullmatch(r'[0-9a-f]{40,64}', value):
+            head = value[:12]
     except (OSError, subprocess.SubprocessError):
         pass
     return f'仓库：{workspace}；当前 HEAD：{head}；推送命令：{command}'

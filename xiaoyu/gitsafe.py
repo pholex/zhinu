@@ -228,6 +228,59 @@ def _subcommand_index(args: Sequence[str]) -> int | None:
     return None
 
 
+#  超时杀掉之后再等管道多久：正常情况整组都没了，立刻读到 EOF
+_DRAIN_SECONDS = 2.0
+
+
+def run(
+    args: Sequence[str],
+    cwd: os.PathLike[str] | str | None,
+    *,
+    timeout: float,
+    network: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """宿主自己跑一条 git 并等结果：`prepare` 之后执行，超时连它起的子进程一起收掉。
+
+    git 常常不是一个进程：传输时起 ssh / git-remote-https / 凭据助手，本地操作
+    也会顺手起后台 gc。`subprocess.run(timeout=…)` 到点只杀 git 自己——剩下的在
+    POSIX 上成了没人管的孤儿，在 Windows 上因为还握着输出管道，会让"超时"之后的
+    收尾读一直等下去，超时形同虚设。这里放进独立的进程组，到点整组杀，收尾读再
+    限时。超时仍抛 `subprocess.TimeoutExpired`，调用方原有的处理不用改。
+    """
+    argv, env = prepare(args, cwd, network=network)
+    options: dict[str, object] = {} if os.name == "nt" else {"start_new_session": True}
+    process = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **options,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        #  超时、Ctrl-C 都走这里：不留半截的 git 在后台
+        from .background import kill_tree
+
+        kill_tree(process)
+        try:
+            process.communicate(timeout=_DRAIN_SECONDS)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def _lookup(args: list[str], cwd: os.PathLike[str] | str, env: Mapping[str, str]) -> str | None:
     try:
         result = subprocess.run(

@@ -502,18 +502,8 @@ def _git(args: list[str], cwd: Path | None = None) -> str:
     from . import gitsafe
 
     #  联网模式：保留用户的凭据/代理配置，只钉执行面（见 gitsafe）
-    argv, env = gitsafe.prepare(args, cwd, network=True)
     try:
-        done = subprocess.run(
-            argv,
-            cwd=str(cwd) if cwd else None,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=CLONE_TIMEOUT,
-        )
+        done = gitsafe.run(args, str(cwd) if cwd else None, timeout=CLONE_TIMEOUT, network=True)
     except subprocess.TimeoutExpired as exc:
         raise PluginError(f"git {args[0]} 超过 {int(CLONE_TIMEOUT)} 秒没完成") from exc
     if done.returncode != 0:
