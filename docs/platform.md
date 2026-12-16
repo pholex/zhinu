@@ -11,7 +11,7 @@
 
 | 你是谁 | 用哪张脸 | 入口 | 文档 |
 |---|---|---|---|
-| **脚本 / CI / 定时任务**：跑一次、拿结果、退出 | 一次性执行 | `xy "…" --output-format json [--output-schema …]` | [ci.md](ci.md)（凭证分离与注入面）· [README](../README.md#用) |
+| **脚本 / CI / 定时任务**：跑一次、拿结果、退出 | 一次性执行 | `xy "…" --output-format json [--output-schema …]` | [ci.md](ci.md)（凭证分离与注入面）· [README](../README.zh-CN.md#常用命令) |
 | **Python 进程**：agent 跑在你的进程里 | Python SDK | `xiaoyu_agent_sdk` → `Session` / `AsyncSession`；旧 `import xiaoyu` 继续兼容 | [sdk.md](sdk.md)、[embedding.md](embedding.md) |
 | **别的语言 / 别的进程 / 编排器**（n8n、Dify、LangChain、自研平台） | 服务 | `xiaoyu serve`：REST + `/mcp` | [http-api.md](http-api.md) · [mcp-server.md](mcp-server.md) |
 | **浏览器**（扩展侧栏；agent 反向操作用户的浏览器） | 服务 | `xiaoyu serve`：REST + `/session/{id}/browser` | [browser-bridge.md](browser-bridge.md) |

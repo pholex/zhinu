@@ -214,9 +214,9 @@ def fetch_pypi_versions(url: str = PYPI_INDEX) -> list[str]:
 
 
 def scan_unreleased(repo: Path = REPO) -> list[str]:
-    """公开文档（README + docs/**/*.md）里带「尚未发布」的行，豁免历史记录。"""
+    """公开文档（两份 README + docs/**/*.md）里带「尚未发布」的行，豁免历史记录。"""
     hits: list[str] = []
-    candidates = [repo / "README.md", *sorted((repo / "docs").rglob("*.md"))]
+    candidates = [repo / "README.md", repo / "README.zh-CN.md", *sorted((repo / "docs").rglob("*.md"))]
     for path in candidates:
         if not path.is_file():
             continue
