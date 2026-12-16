@@ -401,6 +401,21 @@ class RealWorldShapesTest(IsolatedConfigTest):
             plugins.same_servers(plugins.installed_mcp("demo"), plugins.declared_mcp(bundle))
         )
 
+    def test_plugin_data_placeholder_points_at_a_directory_that_survives_updates(self):
+        src = self.bundle({"bot": {"command": "bun", "env": {"STATE": "${CLAUDE_PLUGIN_DATA}/state"}}})
+        write_skill(src, "hello")
+        code, out, err = self.run_cli(["add", str(src), "--accept-mcp"])
+        self.assertEqual(code, 0, err)
+        data = plugins.data_root() / "demo"
+        self.assertEqual(self.user_mcp()["demo__bot"]["env"]["STATE"], f"{data}/state")
+        self.assertTrue(data.is_dir())
+        self.assertIn("数据", out + err)
+        #  数据目录不在安装目录里：更新是整目录替换
+        self.assertFalse(data.is_relative_to(plugins.plugins_root()))
+        (data / "state").write_text("x", encoding="utf-8")
+        self.assertTrue(plugins.uninstall_dir("demo"))
+        self.assertFalse(data.exists())
+
     def test_relative_command_is_reported_not_silently_installed(self):
         src = self.bundle({"bot": {"command": "./bin/server"}})
         write_skill(src, "hello")
