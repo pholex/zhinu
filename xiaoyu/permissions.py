@@ -723,7 +723,7 @@ def _parse_rules_file(path: Path) -> tuple[list[Rule], list[RuleTest]]:
         fsguard.require_regular(path)
         #  坏字节不该让整份规则作废：里面的 deny 是用户明令禁止的事，
         #  能认出来的行照常生效
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = fsguard.read_config_text(path)
     except (FileNotFoundError, NotADirectoryError):
         return [], []
     except OSError as exc:

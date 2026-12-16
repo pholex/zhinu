@@ -94,6 +94,30 @@ def require_regular(path: Path) -> os.stat_result:
     return info
 
 
+def read_config_text(path: Path, *, strict: bool = False) -> str:
+    """读一份用户会手改的配置文件（规则、钩子、.env、mcp.json…）。
+
+    这些文件常出自 Windows 的编辑器：记事本和 PowerShell 5.1 的 `-Encoding utf8`
+    会在开头写 BOM，`>` 重定向写出来的是 UTF-16。按纯 UTF-8 读的话 BOM 粘在第一个
+    词上——第一条规则认不出来、第一个变量名对不上、TOML 与 JSON 整份解析失败，
+    而那个字符在报错里看不见。这里把 BOM 去掉，UTF-16 按 BOM 指的字节序解。
+
+    `strict=False` 时坏字节换成 U+FFFD（能认出来的行照常生效）；JSON 这类
+    整份解析的用 `strict=True`，坏字节抛 UnicodeDecodeError（ValueError 的子类）。
+    读不到文件照常抛 OSError。
+    """
+    return decode_config_text(path.read_bytes(), strict=strict)
+
+
+def decode_config_text(raw: bytes, *, strict: bool = False) -> str:
+    errors = "strict" if strict else "replace"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors)
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors)
+    return raw.decode("utf-8", errors)
+
+
 def write_atomic(
     path: Path, data: str | bytes, *, private: bool = False, encoding: str = "utf-8",
     check_writable: bool = False,

@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import ui
+from . import fsguard, ui
 from .cli import _trust_fingerprints, _trust_resync, shorten_home
 
 #  server 名会拼进工具名 mcp__<名字>__<工具>：限死 ASCII 安全字符，
@@ -437,7 +437,7 @@ def _probe_spec(target: list[str], url: str | None, timeout: float | None):
 def _probe_script(path: str) -> list[dict[str, Any]]:
     """读 --script：顶层是步骤列表，或 {"steps": [...]}；每步 {"op": ..., "name", "args"}。"""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(Path(path), strict=True))
     except (OSError, ValueError) as exc:
         raise ValueError(f"脚本 {path} 读不了：{exc}") from exc
     steps = data.get("steps") if isinstance(data, dict) else data

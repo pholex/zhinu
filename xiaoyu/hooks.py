@@ -81,7 +81,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import surrogates
+from . import fsguard, surrogates
 from .background import kill_tree, mark_group_leader, TERM_GRACE_SECONDS
 from .config import user_config_dir
 from .errors import Interrupted
@@ -307,7 +307,7 @@ def load_hooks(path: Path | None = None) -> tuple[list[Hook], list[str]]:
         return [], []
     problems: list[str] = []
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = tomllib.loads(fsguard.read_config_text(path))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         return [], [f"hooks.toml 解析失败：{exc}"]
     #  不认识的键要说出来：[[hooks]] 写成 [[hook]]，整份配置一条都不加载，

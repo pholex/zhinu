@@ -667,7 +667,7 @@ def read_config_file(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(path, strict=True))
     except (OSError, ValueError) as exc:  # 坏 JSON、非 UTF-8 字节都是 ValueError
         raise McpError(f"{path} 读不出来：{exc}") from exc
     if not isinstance(data, dict):
@@ -761,7 +761,7 @@ def _parse_config_file(
     if not path.is_file():
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(path, strict=True))
     except (OSError, ValueError) as exc:  # 坏 JSON、非 UTF-8 字节都是 ValueError
         print(f"[MCP 配置 {path} 解析失败：{exc}]", file=sys.stderr)
         return []

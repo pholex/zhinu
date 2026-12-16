@@ -119,7 +119,7 @@ class Bundle:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fsguard.read_config_text(path, strict=True))
     except (OSError, ValueError) as exc:
         raise PluginError(f"{path} 读不出来：{exc}") from exc
     if not isinstance(data, dict):

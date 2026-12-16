@@ -509,7 +509,7 @@ def _parse_spec(path: Path, source: str) -> tuple[AgentSpec | None, list[str]]:
     try:
         #  glob 不看文件类型：仓库里的 *.toml 可以是指向设备的链接
         fsguard.require_regular(path)
-        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = tomllib.loads(fsguard.read_config_text(path))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         return None, [f"{path.name}: 解析失败：{exc}"]
     description = str(data.get("description", "")).strip()

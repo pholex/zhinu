@@ -328,9 +328,11 @@ def _inside(path: Path, directory: Path) -> bool:
 
 def _parse_dotenv(path: Path) -> dict[str, str]:
     """极简 .env 解析：KEY=VALUE，支持 # 注释（整行与行尾）、export 前缀、引号包裹。"""
+    from . import fsguard
+
     result: dict[str, str] = {}
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = fsguard.read_config_text(path)
     except OSError:
         return result
     return _parse_dotenv_text(raw)
