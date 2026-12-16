@@ -117,7 +117,7 @@ def render_call(call: dict[str, Any]) -> str:
     raw = function.get("arguments") or "{}"
     try:
         arguments = json.loads(raw) if isinstance(raw, str) else raw
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         arguments = raw
     body = json.dumps({"name": function.get("name", ""), "arguments": arguments}, ensure_ascii=False)
     return f"{FENCE_OPEN}\n{body}\n{FENCE_CLOSE}"
@@ -222,7 +222,7 @@ def _json_objects(text: str) -> list[Any]:
             if depth == 0:
                 try:
                     found.append(json.loads(text[start : index + 1]))
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     pass
     return found
 
@@ -245,7 +245,7 @@ def _as_call(item: Any) -> dict[str, Any] | None:
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
     if not isinstance(arguments, dict):
         arguments = {} if arguments is None else {"value": arguments}
@@ -271,7 +271,7 @@ def _coerce(raw: str) -> Any:
     raw = raw.strip()
     try:
         return json.loads(raw)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return raw
 
 

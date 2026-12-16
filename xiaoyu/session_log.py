@@ -677,6 +677,10 @@ def install_exit_logging(log: SessionLog | None) -> None:
             continue
         #  非主线程 / 受限环境注册不了就算了，不能影响启动
         with contextlib.suppress(ValueError, OSError, RuntimeError):
+            if name == "SIGHUP" and signal.getsignal(sig) is signal.SIG_IGN:
+                #  `nohup xiaoyu …`：启动它的人已经说了挂断不算数，装上自己的
+                #  处理器就把这句话盖掉了——终端一关，任务跟着退
+                continue
             signal.signal(sig, _on_signal)
 
 
@@ -772,7 +776,7 @@ def _head_info(path: Path) -> SessionInfo | None:
                     break
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if record.get("event") == "meta" and not meta:
                     meta = record
@@ -827,7 +831,7 @@ def last_preview(path: Path, limit: int = LAST_PREVIEW) -> str:
     for line in reversed(lines):
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(record, dict) or record.get("role") not in ("user", "assistant"):
             continue
@@ -948,7 +952,7 @@ def rename_session(path: Path, title: str) -> str:
         for index, line in enumerate(lines):
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(record, dict) and record.get("event") == "meta":
                 record["title"] = clean
@@ -1080,7 +1084,7 @@ def _tail_usage(path: Path) -> tuple[dict[str, Any] | None, dict[str, Any] | Non
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     if is_candidate:
                         corrupt += 1
                     continue
@@ -1227,7 +1231,7 @@ def last_model(path: Path) -> str:
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if record.get("event") in ("meta", "model", "reopened"):
                     value = record.get("model")
@@ -1253,7 +1257,7 @@ def last_world_state(path: Path) -> dict[str, Any] | None:
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if record.get("event") == "world_state" and isinstance(
                     record.get("baseline"), dict
@@ -1281,7 +1285,7 @@ def last_mode(path: Path) -> str:
                     continue
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if record.get("event") == "mode":
                     value = record.get("value")
@@ -1309,7 +1313,7 @@ def has_orphan_compact(path: Path) -> bool:
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             kind = record.get("event")
             if kind == "compact_start":
@@ -1354,7 +1358,7 @@ def load_system_prompt(path: Path) -> str | None:
                     continue
                 try:
                     record = json.loads(raw)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(record, dict) and record.get("event") == SYSTEM_PROMPT_EVENT:
                     text = record.get("text")
@@ -1404,7 +1408,7 @@ def _replay_lines(lines: Iterable[str]) -> LoadedMessages:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             record = None
         if not isinstance(record, dict):
             # 坏行可能就是写后确认或 clear，不能猜它对快照状态没有影响。

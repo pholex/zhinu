@@ -977,7 +977,7 @@ class AcpSink:
                     function = call.get("function") or {}
                     try:
                         args = json.loads(function.get("arguments") or "{}")
-                    except (json.JSONDecodeError, TypeError):
+                    except (ValueError, RecursionError, TypeError):
                         args = {}
                     if not isinstance(args, dict):
                         args = {}
@@ -1455,7 +1455,7 @@ class AcpServer:
                     continue
                 try:
                     message = json.loads(line)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     self._fail(None, PARSE_ERROR, f"JSON 解析失败：{exc}")
                     continue
                 if not isinstance(message, dict):

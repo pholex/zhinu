@@ -92,7 +92,7 @@ def parse_scripts(text: str) -> list[list[Action]]:
             if payload.startswith('"'):
                 try:
                     payload = json.loads(payload)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     raise ScriptError(
                         f"第 {lineno} 行：{kind} 的引号形态不是合法 JSON 字符串：{exc}"
                     ) from exc
@@ -100,7 +100,7 @@ def parse_scripts(text: str) -> list[list[Action]]:
             continue
         try:
             data = json.loads(payload or ("[]" if kind == "reasoning" else "{}"))
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ScriptError(f"第 {lineno} 行：{kind} 的 payload 不是合法 JSON：{exc}") from exc
         if kind == "reasoning":
             if not isinstance(data, list):
