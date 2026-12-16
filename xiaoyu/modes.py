@@ -179,6 +179,9 @@ def auto_approves(
         #  （ssh localhost …）等于从沙箱里绕出去
         if command_check.remote_command(command):
             return False
+        #  删云上资源、强推同理：效果落在远端，沙箱兜不住，事后也撤不回来
+        if command_check.irreversible_command(command):
+            return False
         return True
     #  读工具越界（read_file/grep/list_files 读到工作区外）走到这里：
     #  保住"读 ~/.ssh 会弹窗"这条线，auto 档不放行。

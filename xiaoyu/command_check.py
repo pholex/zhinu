@@ -997,7 +997,7 @@ def command_risk(command: str) -> str | None:
     for segment in _split_script(command):
         if reason := injection_risk(segment):
             return reason
-    return remote_command(command)
+    return irreversible_command(command) or remote_command(command)
 
 
 def dangerous_command(command: str) -> str | None:
@@ -1027,6 +1027,79 @@ def remote_command(command: str) -> str | None:
     那边的 shell 不受这边沙箱约束。`rsync -a src/ dst/` 这类纯本地形态不算。
     """
     return _scan_command(command, _remote_hit)
+
+
+def irreversible_command(command: str) -> str | None:
+    """命令会在本机之外删掉或覆盖掉东西、事后撤不回来时返回原因。
+
+    云厂商与托管平台的 CLI 做删除 / 销毁类操作（`aws ec2 terminate-instances`、
+    `terraform destroy`、`kubectl delete`、`gh repo delete`），以及强推、删远端分支。
+    与远端执行同一个道理：效果落在沙箱管不到的地方，"反正有沙箱兜底"不成立。
+    判的是动词形态，不维护各家的命令目录——宁可多问一次。
+    """
+    return _scan_command(command, _irreversible_hit)
+
+
+#  效果落在远端的 CLI。docker / podman 不在内：默认操作的是本机
+_REMOTE_STATE_CLIS = frozenset({
+    "aws", "gcloud", "gsutil", "bq", "az", "aliyun", "oci", "doctl", "eksctl",
+    "terraform", "tofu", "pulumi", "kubectl", "helm", "gh", "glab",
+    "heroku", "fly", "flyctl", "vercel", "wrangler", "supabase",
+})
+_IRREVERSIBLE_VERBS = frozenset({
+    "delete", "destroy", "terminate", "purge", "rm", "rb", "remove", "uninstall", "drop", "del",
+})
+_IRREVERSIBLE_VERB_PREFIXES = ("delete-", "destroy-", "terminate-", "purge-", "remove-", "deregister-")
+#  动词总在前几个词里（`gcloud compute instances delete`）；再往后是资源名和参数
+_VERB_WINDOW = 4
+_GIT_VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                                "--config-env", "--exec-path", "--super-prefix"})
+_PUSH_REWRITES = frozenset({"-f", "--force", "--force-with-lease", "--force-if-includes",
+                            "-d", "--delete", "--mirror", "--prune"})
+
+
+def _irreversible_hit(name: str, argv: list[str]) -> str | None:
+    if name == "git":
+        index = 1
+        while index < len(argv) and argv[index].startswith("-"):
+            index += 2 if argv[index] in _GIT_VALUE_OPTIONS else 1
+        if index < len(argv) and argv[index] == "push":
+            for arg in argv[index + 1:]:
+                option = arg.split("=", 1)[0]
+                if option in _PUSH_REWRITES or (not arg.startswith("-") and arg[:1] in "+:"):
+                    return "改写或删除远端的提交历史（git push 强推 / 删分支）"
+        return None
+    if name not in _REMOTE_STATE_CLIS:
+        return None
+    words = [arg for arg in argv[1:] if not arg.startswith("-")][:_VERB_WINDOW]
+    for word in words:
+        if word in _IRREVERSIBLE_VERBS or word.startswith(_IRREVERSIBLE_VERB_PREFIXES):
+            return f"不可撤销的远端操作（{name} … {word}）"
+    if name in ("terraform", "tofu") and any(arg.lstrip("-") == "destroy" for arg in argv[1:]):
+        return f"不可撤销的远端操作（{name} … destroy）"
+    return None
+
+
+def without_leading_options(argv: list[str]) -> list[list[str]]:
+    """把命令名与子命令之间的选项去掉之后的几种读法（去重，不含原样）。
+
+    `git -C /repo push`、`kubectl -n prod delete pod x` 跑的还是 git push、
+    kubectl delete。选项带不带值不查各家的表：不带（只去掉选项本身）与带
+    （连下一个词一起去掉）两种读法都给，git 另按它确知带值的那几个再给一种。
+    给 deny / ask 规则用——多一种读法只会多拦，方向保守。
+    """
+    if len(argv) < 3 or not argv[1].startswith("-"):
+        return []
+
+    def strip(takes_value) -> list[str]:
+        index = 1
+        while index < len(argv) and argv[index].startswith("-") and argv[index] != "--":
+            index += 2 if "=" not in argv[index] and takes_value(argv[index]) else 1
+        return [argv[0], *argv[index:]]
+
+    views = [strip(lambda option: False), strip(lambda option: True),
+             strip(lambda option: option in _GIT_VALUE_OPTIONS)]
+    return [list(view) for view in dict.fromkeys(tuple(view) for view in views) if len(view) > 1]
 
 
 def hardline_command(command: str) -> tuple[str | None, bool]:
