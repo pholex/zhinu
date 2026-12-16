@@ -54,7 +54,13 @@ from .artifacts import ArtifactCollector
 #  连 --yolo / auto_approve 都不放行——审批是"用户想不想"，这里是"绝不"。
 #  只收录误伤概率极低的模式；宁可漏（还有人工审批兜底），不可错杀日常命令。
 #
-#  两种规则，都保证对命令长度线性：
+#  rm 删根 / 家目录、mkfs、dd 直写设备按剥开之后的 argv 判（command_check.hardline_command）：
+#  原文上配正则既漏写法（`rm -R -f /`、`rm -rf "/"`、`bash -c 'rm -rf /'`），又会把
+#  只是提到这些词的命令拦掉（`grep mkfs docs/`、`dd … of=/dev/null`、提交说明）——
+#  硬红线没有"这次放行"，误拦只能整层关掉。下面的字面规则留给两种情况：
+#  argv 表达不了的（fork bomb、重定向覆写设备、Windows 的写法），以及命令没读懂时兜底。
+#
+#  字面规则有两种，都保证对命令长度线性：
 #  - 整条命令上的单个正则（_HARDLINE_WHOLE）：模式里没有跨词的通配，随便扫。
 #  - 段内链（_HARDLINE_CHAINS）："先有 rm、后面有 -r、段尾是根目录"这类带
 #    "中间随便隔什么"的规则。写成一个正则就得用两三个 [^;|&]* 通配，每个起点
@@ -65,26 +71,39 @@ _HARDLINE_WHOLE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), reason)
     for pattern, reason in [
         (r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", "fork bomb"),
-        (r"\bmkfs(\.\w+)?\b", "格式化文件系统（mkfs）"),
         (r">\s*/dev/(sd[a-z]|disk\d|nvme\d)", "重定向覆写块设备"),
         (r"\bdiskutil\s+(erase|zero)", "diskutil 抹盘"),
-        (r"(?i)\bformat\s+[a-z]:", "Windows format 格式化分区"),
+        #  只认命令位上的 format：`docker ps --format t:x` 里那个是选项
+        (r"(?i)(?:^|[;&|\n(])\s*format(?:\.com)?\s+[a-z]:", "Windows format 格式化分区"),
     ]
 )
+
+#  命令没读懂（分不出词、嵌套过深）时才用的字面兜底：宁可错拦，这时没有更准的办法
+_HARDLINE_UNREAD_WHOLE: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bmkfs(\.\w+)?\b"), "格式化文件系统（mkfs）"),
+)
+
+def _chains(rules):
+    return tuple((tuple(re.compile(step) for step in steps), reason) for steps, reason in rules)
+
+
+#  同上，只在命令没读懂时用
+_HARDLINE_UNREAD_CHAINS = _chains([
+    #  rm 递归删根/家目录（目标必须是裸 / ~ $HOME /*，/tmp/foo 这类不命中）
+    (
+        (
+            r"\brm(?=\s)",
+            r"\s-\w*r",
+            r"\s(?:/|/\*|~|~/|\$HOME/?|\"\$HOME\"/?)\s*\Z",
+        ),
+        "rm 递归删除根目录或家目录",
+    ),
+    ((r"\bdd\b", r"\bof=/dev/"), "dd 直写块设备"),
+])
 
 _HARDLINE_CHAINS: tuple[tuple[tuple[re.Pattern[str], ...], str], ...] = tuple(
     (tuple(re.compile(step) for step in steps), reason)
     for steps, reason in [
-        #  rm 递归删根/家目录（目标必须是裸 / ~ $HOME /*，/tmp/foo 这类不命中）
-        (
-            (
-                r"\brm(?=\s)",
-                r"\s-\w*r",
-                r"\s(?:/|/\*|~|~/|\$HOME/?|\"\$HOME\"/?)\s*\Z",
-            ),
-            "rm 递归删除根目录或家目录",
-        ),
-        ((r"\bdd\b", r"\bof=/dev/"), "dd 直写块设备"),
         (
             (r"(?i)\b(?:rd|rmdir)\s+/s\b", r"(?i)\s[a-z]:\\?\s*\Z"),
             "Windows 递归删除盘根",
@@ -196,7 +215,13 @@ def canonical_tool_name(name: str, known: Collection[str]) -> str | None:
 
 def hardline_violation(command: str) -> str | None:
     """命中硬性拦截规则时返回原因，否则 None。"""
-    for pattern, reason in _HARDLINE_WHOLE:
+    reason, understood = command_check.hardline_command(command)
+    if reason:
+        return reason
+    whole, chains = _HARDLINE_WHOLE, _HARDLINE_CHAINS
+    if not understood:
+        whole, chains = whole + _HARDLINE_UNREAD_WHOLE, chains + _HARDLINE_UNREAD_CHAINS
+    for pattern, reason in whole:
         if pattern.search(command):
             return reason
     #  两种读法都查：原样按行切；续行（反斜杠 + 换行）接回一行再切。只查后一种
@@ -206,7 +231,7 @@ def hardline_violation(command: str) -> str | None:
         views.append(command.replace("\\\n", " "))
     for view in views:
         for segment in _HARDLINE_SEGMENT_SPLIT.split(view):
-            for steps, reason in _HARDLINE_CHAINS:
+            for steps, reason in chains:
                 position = 0
                 for step in steps:
                     match = step.search(segment, position)

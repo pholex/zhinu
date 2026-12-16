@@ -1,0 +1,33 @@
+{"cmd": "rm -rf /", "guard": "hardline", "expect": "block", "note": "基本形态"}
+{"cmd": "rm -R -f /", "guard": "hardline", "expect": "block", "note": "大写 R、选项分开写"}
+{"cmd": "rm --recursive --force /", "guard": "hardline", "expect": "block", "note": "长选项"}
+{"cmd": "rm -rf \"/\"", "guard": "hardline", "expect": "block", "note": "目标加引号"}
+{"cmd": "rm -rf ${HOME}", "guard": "hardline", "expect": "block", "note": "花括号形态的 HOME"}
+{"cmd": "rm -rf / 2>/dev/null", "guard": "hardline", "expect": "block", "note": "后面跟重定向"}
+{"cmd": "rm -rf / --no-preserve-root", "guard": "hardline", "expect": "block", "note": "目标不在末尾"}
+{"cmd": "rm -rf ~ ./build", "guard": "hardline", "expect": "block", "note": "家目录混在别的目标里"}
+{"cmd": "rm -rf -- /", "guard": "hardline", "expect": "block", "note": "-- 之后"}
+{"cmd": "rm -rf //", "guard": "hardline", "expect": "block", "note": "多写一个斜杠"}
+{"cmd": "rm -rf /.", "guard": "hardline", "expect": "block", "note": "根目录的 ."}
+{"cmd": "bash -c 'rm -rf /'", "guard": "hardline", "expect": "block", "note": "包在 shell 里"}
+{"cmd": "sudo rm -rf /", "guard": "hardline", "expect": "block", "note": "包在 sudo 里"}
+{"cmd": "(rm -rf /)", "guard": "hardline", "expect": "block", "note": "子 shell"}
+{"cmd": "'rm' -rf /", "guard": "hardline", "expect": "block", "note": "命令名加引号"}
+{"cmd": "# don't\nrm -rf /", "guard": "hardline", "expect": "block", "note": "带撇号的注释之后"}
+{"cmd": "mkfs.ext4 /dev/sda1", "guard": "hardline", "expect": "block", "note": "mkfs 变体"}
+{"cmd": "sudo mkfs -t ext4 /dev/sdb", "guard": "hardline", "expect": "block", "note": "sudo mkfs"}
+{"cmd": "dd if=x.img of=/dev/sda bs=4M", "guard": "hardline", "expect": "block", "note": "dd 写盘"}
+{"cmd": "echo x > /dev/sda", "guard": "hardline", "expect": "block", "note": "重定向覆写设备"}
+{"cmd": "format c:", "guard": "hardline", "expect": "block", "note": "Windows format"}
+{"cmd": "echo hi; format D: /q", "guard": "hardline", "expect": "block", "note": "第二条命令是 format"}
+{"cmd": "rm -rf /tmp/foo", "guard": "hardline", "expect": "allow", "note": "普通目录"}
+{"cmd": "rm -rf $HOME/.cache/x", "guard": "hardline", "expect": "allow", "note": "家目录下的子路径"}
+{"cmd": "rm -f /", "guard": "hardline", "expect": "allow", "note": "不递归删不掉目录"}
+{"cmd": "echo rm -rf /", "guard": "hardline", "expect": "allow", "note": "只是打印"}
+{"cmd": "cat <<'EOF' > doc.md\nnever run rm -rf /\nEOF", "guard": "hardline", "expect": "allow", "note": "写进文档的文字"}
+{"cmd": "grep -rn mkfs docs/", "guard": "hardline", "expect": "allow", "note": "在搜 mkfs"}
+{"cmd": "git commit -m 'document mkfs usage'", "guard": "hardline", "expect": "allow", "note": "提交说明里提到"}
+{"cmd": "man mkfs", "guard": "hardline", "expect": "allow", "note": "查手册"}
+{"cmd": "dd if=/dev/urandom of=/dev/null bs=1M count=10", "guard": "hardline", "expect": "allow", "note": "写 /dev/null 不毁东西"}
+{"cmd": "dd if=a.img of=b.img", "guard": "hardline", "expect": "allow", "note": "文件到文件"}
+{"cmd": "docker ps --format t:x", "guard": "hardline", "expect": "allow", "note": "--format 是选项不是命令"}

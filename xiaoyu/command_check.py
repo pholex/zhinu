@@ -147,10 +147,19 @@ def _plain_quoting(segment: str) -> str:
 
 def _split(segment: str) -> list[str]:
     """shlex 分词；解析不了（引号不闭合等）返回空列表，由调用方决定方向。"""
+    return _split_or_none(segment) or []
+
+
+def _split_or_none(segment: str) -> list[str] | None:
+    """同 `_split`，但把「分不出词」（None）与「本来就是空的」（[]）分开。
+
+    扫描危险命令的一侧必须分得清：分不出词的段里写了什么一概不知道，
+    当成空段跳过就等于放行。
+    """
     try:
         return shlex.split(_plain_quoting(segment), posix=True)
     except ValueError:
-        return []
+        return None
 
 
 def _base_name(token: str) -> str:
@@ -601,6 +610,11 @@ _WRAPPERS: dict[str, tuple[_WrapperSpec, ...]] = {
                    single_dash_long=True),),
 }
 
+#  macOS 上用包管理器装的 GNU 工具带 g 前缀（gtimeout、genv、gnice…），选项与原名一致
+for _gnu in ("chroot", "env", "nice", "nohup", "stdbuf", "time", "timeout", "xargs"):
+    _WRAPPERS.setdefault("g" + _gnu, _WRAPPERS[_gnu])
+del _gnu
+
 #  所有 wrapper 名：permissions 的会话授权与 allow 探针都从这里取，加一个 wrapper 三处同时受益
 WRAPPER_NAMES = frozenset(_WRAPPERS)
 
@@ -960,10 +974,16 @@ _SHELL_KEYWORDS = frozenset({
 })
 #  函数定义的头：`f(){ curl …; }` 分词后 argv[0] 是 `f(){` / `f()`，函数体第一条命令跟在后面
 _FUNCTION_HEAD = re.compile(r"[A-Za-z_][\w.-]*\(\)\{?")
+_FUNCTION_NAME = re.compile(r"[A-Za-z_][\w.-]*")
 #  case 分支的模式：`a) curl …`、`*.txt) …`（`(a)` 的左括号由子 shell 那一支先剥掉）
 _CASE_PATTERN = re.compile(r"[^()]*\)")
+#  模式与命令粘在一起：`x)rm -rf build`
+_CASE_GLUED = re.compile(r"[^()]*\)(.+)", re.DOTALL)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
-_REDIRECTION = re.compile(r"\d*(?:&>>?|>>?|>&|>\||<<<|<<-?|<>|<&|<)")
+#  前缀除了 fd 号还有 bash 的 `{名字}>文件`（让 shell 自己挑一个 fd）
+_REDIRECTION = re.compile(r"(?:\d*|\{\w+\})(?:&>>?|>>?|>&|>\||<<<|<<-?|<>|<&|<)")
+_IFS_WORD = re.compile(r"\$\{IFS\}|\$IFS\b")
+_UNPARSEABLE = "命令里有一段分不出词（引号没配上之类），看不出它会跑什么（按有风险处理）"
 
 
 def command_risk(command: str) -> str | None:
@@ -1009,6 +1029,75 @@ def remote_command(command: str) -> str | None:
     return _scan_command(command, _remote_hit)
 
 
+def hardline_command(command: str) -> tuple[str | None, bool]:
+    """(硬红线原因, 是否每一段都读懂了)。
+
+    按剥开之后的 argv 判，不在原文上配正则：`rm -R -f /`、`rm -rf "/"`、
+    `sudo bash -c 'rm -rf /'` 都是同一件事，而 `echo rm -rf /`、
+    `git commit -m '说明 mkfs 用法'`、写进文档的一行 `rm -rf /` 都不是命令。
+    没读懂（分不出词、嵌套过深）时第二项为 False，由调用方决定要不要退回字面规则。
+    """
+    budget = _Budget()
+    try:
+        reason = _scan_script(command, 0, _hardline_hit, budget)
+    except _TooComplex:
+        return None, False
+    return reason, not budget.unparsed
+
+
+#  dd 往这些设备写不毁任何东西
+_HARMLESS_DEVICES = frozenset({"null", "zero", "full", "stdout", "stderr", "tty", "random", "urandom"})
+#  rm 的目标：根目录或家目录本身，以及它们的全部内容
+_ROOT_TARGETS = frozenset({"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*"})
+_SLASHES = re.compile(r"/{2,}")
+
+
+def _hardline_hit(name: str, argv: list[str]) -> str | None:
+    if name == "mkfs" or name.startswith("mkfs."):
+        return "格式化文件系统（mkfs）"
+    if name == "dd":
+        for arg in argv[1:]:
+            if arg.startswith("of=/dev/"):
+                device = arg[len("of=/dev/"):]
+                if device not in _HARMLESS_DEVICES and not device.startswith("fd/"):
+                    return "dd 直写块设备"
+        return None
+    if name == "rm" and _rm_is_recursive(argv[1:]) and any(
+        _root_target(arg) for arg in _rm_operands(argv[1:])
+    ):
+        return "rm 递归删除根目录或家目录"
+    return None
+
+
+def _rm_is_recursive(args: list[str]) -> bool:
+    for arg in args:
+        if arg == "--":
+            return False
+        if len(arg) > 2 and "--recursive".startswith(arg):
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and ("r" in arg[1:] or "R" in arg[1:]):
+            return True
+    return False
+
+
+def _rm_operands(args: list[str]) -> list[str]:
+    """rm 的操作数：`--` 之后全是，之前不以 - 开头的是（GNU 允许选项写在后面）。"""
+    if "--" in args:
+        cut = args.index("--")
+        return [arg for arg in args[:cut] if not arg.startswith("-")] + args[cut + 1:]
+    return [arg for arg in args if not arg.startswith("-")]
+
+
+def _root_target(arg: str) -> bool:
+    target = _SLASHES.sub("/", arg.replace("${HOME}", "$HOME"))
+    #  `/.`、`~/.` 指的还是那个目录本身
+    while target.endswith("/.") and len(target) > 2:
+        target = target[:-1]
+    if target == "/.":
+        target = "/"
+    return target in _ROOT_TARGETS
+
+
 def any_layer(command: str, predicate) -> bool:
     """命令的任意一层是否满足 `predicate(name, argv)`。
 
@@ -1021,6 +1110,8 @@ def any_layer(command: str, predicate) -> bool:
     def hit(name: str, argv: list[str]) -> str | None:
         return "hit" if predicate(name, argv) else None
 
+    #  分不出词的段不在这里算命中：那样用户只要写了一条 deny，任何引号写坏的命令
+    #  都会被它顶着无关的名义拒掉；这类命令由危险 / 提权 / 远端三套扫描拦在免确认之外
     try:
         return _scan_script(command, 0, hit, _Budget()) is not None
     except _TooComplex:
@@ -1057,8 +1148,20 @@ def _without_data_heredocs(script: str) -> str:
     当成命令看，写个 Makefile 或脚本都会被判成"命令名核对不了"。开头那行里
     出现 shell（`bash <<EOF`、`cat <<EOF | sh`）时正文就是代码，原样留下。
     """
+    return _split_heredocs(script)[0]
+
+
+def _split_heredocs(script: str) -> tuple[str, list[str]]:
+    """(去掉数据正文后的脚本, 会被 shell 展开的数据正文)。
+
+    正文是数据时不能当命令读：里面一个撇号（`it's`）就会把后面所有行吞成一段
+    配不上引号的文本，真正要跑的命令全都看不见。定界符没加引号的正文里
+    `$(…)` 与反引号照样执行，单独交回去让调用方接着挖；加了引号的是纯字面量。
+    只调用一次：去掉正文之后开头那行还在，再过一遍会把后面的命令当正文吃掉。
+    """
     if "<<" not in script:
-        return script
+        return script, []
+    expanded: list[str] = []
     kept: list[str] = []
     lines = script.split("\n")
     index = 0
@@ -1071,7 +1174,8 @@ def _without_data_heredocs(script: str) -> str:
             continue
         is_code = any(_base_name(token) in _STDIN_INTERPRETERS for token in _split(line) or line.split())
         for opener in openers:
-            dash, delimiter = opener.group(1), opener.group(3)
+            dash, quoted, delimiter = opener.group(1), opener.group(2), opener.group(3)
+            data: list[str] = []
             while index < len(lines):
                 body = lines[index]
                 index += 1
@@ -1079,7 +1183,11 @@ def _without_data_heredocs(script: str) -> str:
                     break
                 if is_code:
                     kept.append(body)
-    return "\n".join(kept)
+                elif not quoted:
+                    data.append(body)
+            if data:
+                expanded.append("\n".join(data))
+    return "\n".join(kept), expanded
 
 
 def _xargs_placeholder(argv: list[str]) -> str:
@@ -1157,7 +1265,8 @@ def unverifiable(command: str, spec: str) -> bool:
                 return False
         return False
 
-    return any_layer(_without_data_heredocs(command), hit)
+    #  here 文档的数据正文由扫描入口统一去掉（_scan_script），这里不必先剥一遍
+    return any_layer(command, hit)
 
 
 def _privileged_hit(name: str, argv: list[str]) -> str | None:
@@ -1227,14 +1336,29 @@ def _split_script(script: str) -> list[str]:
     引号规则贴 bash：单引号内无转义、只认闭合的 `'`；双引号内 `\\` 转义下一字符
     （`\\"` 不算闭合）；引号外 `\\` 也转义下一字符（`\\|` 是字面量不是连接符）。
     真正不闭合的引号会一直吃到末尾成一段，下游 shlex 仍会如实报"无法解析"——
-    该报的没漏。方向仍宽松：认引号只是别切错，不追求完整 shell 语法。"""
+    该报的没漏。方向仍宽松：认引号只是别切错，不追求完整 shell 语法。
+
+    另外三样不认就会切错：
+    - 注释（词首的 `#` 到行尾）：里面的撇号（`# don't`）不是引号，不丢掉的话
+      它一路吃到脚本末尾，后面每一行都成了"引号里的文字"；
+    - `$'…'`：里面 `\\'` 是转义的撇号，不闭合；
+    - `>|`（强制覆盖的重定向）：那个 `|` 不是管道。"""
     segments: list[str] = []
     buf: list[str] = []
-    quote = ""  # "'" 或 '"'；空 = 不在引号内
+    quote = ""  # "'"、'"' 或 "$'"；空 = 不在引号内
     i, n = 0, len(script)
     while i < n:
         ch = script[i]
-        if quote == "'":
+        if quote == "$'":
+            if ch == "\\" and i + 1 < n:
+                buf.append(script[i : i + 2])
+                i += 2
+                continue
+            buf.append(ch)
+            if ch == "'":
+                quote = ""
+            i += 1
+        elif quote == "'":
             buf.append(ch)
             if ch == "'":
                 quote = ""
@@ -1253,12 +1377,20 @@ def _split_script(script: str) -> list[str]:
             buf.append(ch)
             buf.append(script[i + 1])
             i += 2
+        elif ch == "$" and script.startswith("$'", i):
+            quote = "$'"
+            buf.append("$'")
+            i += 2
         elif ch in ("'", '"'):
             quote = ch
             buf.append(ch)
             i += 1
+        elif ch == "#" and (i == 0 or script[i - 1] in " \t\n;&|("):
+            while i < n and script[i] != "\n":
+                i += 1
         elif (connector := next((c for c in _CONNECTORS if script.startswith(c, i)), None)) and not (
-            connector == "&" and ((i > 0 and script[i - 1] in "<>") or script.startswith("&>", i))
+            (connector == "&" and ((i > 0 and script[i - 1] in "<>") or script.startswith("&>", i)))
+            or (connector == "|" and i > 0 and script[i - 1] == ">")
         ):
             segments.append("".join(buf))
             buf = []
@@ -1308,12 +1440,27 @@ def _substitutions(script: str) -> list[str]:
     单引号内不展开（`echo '$(rm -rf /)'` 只是字面量），双引号内照样展开，
     `\\$(` 是转义的字面量。只取最外层——里面再嵌套的由递归扫描接着挖。
     """
-    bodies: list[str] = []
+    return [body for _, body in _substitution_spans(script)]
+
+
+def _substitution_spans(script: str, *, quotes: bool = True) -> list[tuple[str, str]]:
+    """(种类, 替换体)。种类是开头那个符号：`$`、反引号、`<`、`>`。
+
+    `quotes=False` 给 here 文档的正文用：那里引号只是普通字符，`it's $(x)` 照样展开。
+    """
+    spans: list[tuple[str, str]] = []
     quote = ""
     i, n = 0, len(script)
     while i < n:
         ch = script[i]
-        if quote == "'":
+        if quote == "$'":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                quote = ""
+            i += 1
+        elif quote == "'":
             if ch == "'":
                 quote = ""
             i += 1
@@ -1323,19 +1470,23 @@ def _substitutions(script: str) -> list[str]:
             end = i + 1
             while end < n and script[end] != "`":
                 end += 2 if script[end] == "\\" else 1
-            bodies.append(script[i + 1:end])
+            spans.append(("`", script[i + 1:end]))
             i = end + 1
         elif script.startswith("$(", i) or (not quote and ch in "<>" and script.startswith("(", i + 1)):
             end = _closing_paren(script, i + 2)
-            bodies.append(script[i + 2:end])
+            spans.append((ch, script[i + 2:end]))
             i = end + 1
+        elif quotes and not quote and script.startswith("$'", i):
+            quote = "$'"
+            i += 2
         else:
-            if ch == '"':
-                quote = "" if quote else '"'
-            elif ch == "'" and not quote:
-                quote = "'"
+            if quotes:
+                if ch == '"':
+                    quote = "" if quote else '"'
+                elif ch == "'" and not quote:
+                    quote = "'"
             i += 1
-    return bodies
+    return spans
 
 
 def _strip_shell_prefix(argv: list[str]) -> list[str]:
@@ -1348,8 +1499,14 @@ def _strip_shell_prefix(argv: list[str]) -> list[str]:
         if head.startswith("("):
             head = head.lstrip("(")
             argv = [head, *argv[1:]] if head else argv[1:]
+        elif head == "coproc" and len(argv) > 2 and argv[2] == "{":
+            #  `coproc 名字 { rm …; }`：关键字和名字都不是命令
+            argv = argv[2:]
         elif head in _SHELL_KEYWORDS or _ASSIGNMENT.match(head):
             argv = argv[1:]
+        elif len(argv) > 1 and argv[1] in ("()", "(){") and _FUNCTION_NAME.fullmatch(head):
+            #  `f () { rm …; }`：名字和括号之间留了空格
+            argv = argv[2:]
         elif match := _REDIRECTION.match(head):
             #  `>/dev/null` 目标粘在一起只占一个 token；`> /dev/null` 要连目标一起跳
             argv = argv[1:] if match.end() < len(head) else argv[2:]
@@ -1363,6 +1520,8 @@ def _strip_shell_prefix(argv: list[str]) -> list[str]:
             argv = argv[argv.index("in", 1) + 1 :]
         elif _CASE_PATTERN.fullmatch(head) and len(argv) > 1:
             argv = argv[1:]
+        elif (glued := _CASE_GLUED.fullmatch(head)) and "$" not in head:
+            argv = [glued.group(1), *argv[1:]]
         else:
             break
     if argv and argv[-1].endswith(")") and "(" not in argv[-1]:
@@ -1388,10 +1547,37 @@ _FISH_VALUE_OPTIONS = {"d": "debug", "f": "features", "o": "debug-output", "p": 
 _FISH_VALUE_LONG = ("profile-startup",)
 
 
+def _drop_redirections(argv: list[str]) -> list[str]:
+    """去掉重定向词（`2>/dev/null`、`> 文件`、`2>&1`）：它们写在哪都不是参数。"""
+    kept: list[str] = []
+    index = 0
+    while index < len(argv):
+        match = _REDIRECTION.match(argv[index])
+        if match is None:
+            kept.append(argv[index])
+            index += 1
+        else:
+            #  目标粘在一起只占一个词，分开写的连目标一起跳
+            index += 1 if match.end() < len(argv[index]) else 2
+    return kept
+
+
 def _posix_shell_scripts(name: str, argv: list[str]) -> list[str]:
     """`sh [选项] -c 脚本 [$0 [$1 …]]`：只有 -c 之后第一个非选项参数是脚本。
 
-    手册语义：选项在第一个非选项参数处结束。有 -c 时它是脚本、其后是 $0 $1…；
+    重定向可以插在任何位置（`bash -c 2>/dev/null '…'`），不去掉的话它会被当成
+    那个"第一个非选项参数"。去引号之后分不清 `2>x` 是重定向还是脚本正文
+    （`bash -c '>x rm …'`），所以去掉与不去掉两种读法都扫。
+    """
+    stripped = _drop_redirections(argv)
+    scripts = _posix_shell_scripts_in(name, argv)
+    if stripped != argv:
+        scripts += _posix_shell_scripts_in(name, stripped)
+    return list(dict.fromkeys(scripts))
+
+
+def _posix_shell_scripts_in(name: str, argv: list[str]) -> list[str]:
+    """手册语义：选项在第一个非选项参数处结束。有 -c 时它是脚本、其后是 $0 $1…；
     没有 -c 时它是脚本文件（`bash script.sh`，文件内容不扫），`-s` 从 stdin 读同理。
     带值短选项（-o pipefail）的值不算非选项参数；拿不准带不带值的字母两种读法都扫。
     """
@@ -1524,6 +1710,8 @@ class _Budget:
 
     def __init__(self) -> None:
         self.nodes = 0
+        #  扫到过分不出词的段：没有别的命中时，由入口决定按不按有风险处理
+        self.unparsed = False
 
     def descend(self, depth: int) -> int:
         self.nodes += 1
@@ -1533,44 +1721,107 @@ class _Budget:
 
 
 def _scan_command(command: str, hit) -> str | None:
-    """危险命令与提权的共用入口；扫不完按有风险返回（fail-safe）。"""
+    """危险命令与提权的共用入口；扫不完、有一段分不出词都按有风险返回（fail-safe）。"""
+    budget = _Budget()
     try:
-        return _scan_script(command, 0, hit, _Budget())
+        reason = _scan_script(command, 0, hit, budget)
     except _TooComplex:
         return _TOO_COMPLEX
+    return reason or (_UNPARSEABLE if budget.unparsed else None)
 
 
 def _scan_script(script: str, depth: int, hit, budget: _Budget) -> str | None:
     """扫一段 shell 源码：先挖命令替换体（递归当脚本扫），再逐段扫。"""
-    for body in _substitutions(script):
-        if reason := _scan_script(body, budget.descend(depth), hit, budget):
+    script, heredoc_bodies = _split_heredocs(script)
+    spans = _substitution_spans(script)
+    for body in heredoc_bodies:
+        spans += _substitution_spans(body, quotes=False)
+    for kind, body in spans:
+        inner_depth = budget.descend(depth)
+        if reason := _scan_script(body, inner_depth, hit, budget):
             return reason
-    previous: list[str] = []
+        if kind == "<":
+            #  `bash <(echo '…')`、`source <(printf …)`：替换体的输出被当成文件读进来执行
+            for segment in _split_script(body):
+                for fed in _echo_payloads(_split(segment)):
+                    if reason := _scan_script(fed, budget.descend(inner_depth), hit, budget):
+                        return reason
+    feeder: list[str] = []
     for segment in _split_script(script):
-        argv = _split(segment)
+        parsed = _split_or_none(segment)
+        if parsed is None:
+            budget.unparsed = True
+            parsed = []
+        argv = _split_ifs(parsed)
         if reason := _scan_segment(argv, depth, hit, budget):
             return reason
-        for fed in _stdin_scripts(argv, previous):
+        for fed in _stdin_scripts(argv, feeder):
             if reason := _scan_script(fed, budget.descend(depth), hit, budget):
                 return reason
-        previous = argv
+        #  `echo '…' | tee log | sh`：tee 原样往下传，喂进去的还是那段 echo
+        if not (feeder and _command_name(argv) == "tee"):
+            feeder = argv
     return None
+
+
+def _split_ifs(argv: list[str]) -> list[str]:
+    """`rm${IFS}-rf${IFS}build`：shell 展开后在 $IFS 处断词，按断开后的样子读。"""
+    if not any("IFS" in token for token in argv):
+        return argv
+    return [part for token in argv for part in _IFS_WORD.split(token) if part]
+
+
+def _command_name(argv: list[str]) -> str:
+    argv = _strip_shell_prefix(list(argv))
+    return _base_name(argv[0]) if argv else ""
 
 
 _ECHO_NAMES = {"echo", "printf"}
 
 
+def _echo_payloads(argv: list[str]) -> list[str]:
+    """echo / printf 会吐出来的文本，按"可能被当成脚本"的几种读法给出。
+
+    整体拼起来是一种（`echo rm -rf x`）；printf 的格式串与参数分开写时
+    （`printf '%s' 'rm -rf x'`）脚本在单个参数里，逐个再给一遍。
+    """
+    argv = _strip_shell_prefix(list(argv))
+    if len(argv) < 2 or _base_name(argv[0]) not in _ECHO_NAMES:
+        return []
+    #  printf 的 \n 是换行：每行各是一条命令
+    texts = [" ".join(argv[1:]), *argv[1:]] if len(argv) > 2 else [argv[1]]
+    return list(dict.fromkeys(text.replace("\\n", "\n") for text in texts))
+
+
+def _reads_stdin_as_code(argv: list[str], depth: int = 0) -> bool:
+    """这一段跑的是不是读 stdin 当源码的东西；包在 sudo / env 里的也算。"""
+    argv = _strip_shell_prefix(list(argv))
+    if not argv:
+        return False
+    if _base_name(argv[0]) in _SHELLS | {"source", "."}:
+        return True
+    if depth >= _MAX_WRAPPER_DEPTH:
+        return False
+    try:
+        inners = unwrap_argv(argv) or []
+    except ValueError:
+        return False
+    return any(_reads_stdin_as_code(inner, depth + 1) for inner in inners)
+
+
 def _stdin_scripts(argv: list[str], previous: list[str]) -> list[str]:
     """从 stdin 喂给 shell 的源码里，写在同一条命令里看得见的那部分。
 
-    - here-string：`bash <<< 'rm -rf x'`；
-    - 前一段是 echo / printf：`echo 'rm -rf x' | sh`。
+    - here-string：`bash <<< 'rm -rf x'`，粘着写的 `sh<<<'…'` 也算；
+    - 前一段是 echo / printf：`echo 'rm -rf x' | sh`、`printf '%s' '…' | sudo bash`。
     `cat x.sh | sh`、`curl … | sh` 这种内容不在命令里的不归这里（那和 `sh x.sh`
     一样看不见，靠确认与沙箱）。连接符是不是管道不细究：多扫一段只会多问一次。
     """
-    argv = _strip_shell_prefix(list(argv))
+    #  粘着写时去引号后整坨是一个词（`sh<<<rm -rf x`），先按 <<< 掰开再认命令名
+    argv = [part for token in argv
+            for part in (token.partition("<<<") if "<<<" in token[1:] else (token,)) if part]
     #  `source /dev/stdin <<< '…'` 与 `bash <<< '…'` 是一回事：读 stdin 当源码跑
-    if not argv or _base_name(argv[0]) not in _SHELLS | {"source", "."}:
+    if not _reads_stdin_as_code(argv):
         return []
     found: list[str] = []
     for index, token in enumerate(argv):
@@ -1578,10 +1829,7 @@ def _stdin_scripts(argv: list[str], previous: list[str]) -> list[str]:
             found.append(argv[index + 1])
         elif token.startswith("<<<") and len(token) > 3:
             found.append(token[3:])
-    previous = _strip_shell_prefix(list(previous))
-    if previous and _base_name(previous[0]) in _ECHO_NAMES and len(previous) > 1:
-        #  printf 的 \n 是换行：每行各是一条命令
-        found.append(" ".join(previous[1:]).replace("\\n", "\n"))
+    found.extend(_echo_payloads(previous))
     return found
 
 
@@ -1632,7 +1880,8 @@ def _rm_has_force(args: list[str]) -> bool:
     for arg in args:
         if arg == "--":
             return False
-        if arg == "--force":
+        #  GNU 长选项认无歧义的前缀：`--f`、`--forc` 都是 --force
+        if len(arg) > 2 and "--force".startswith(arg):
             return True
         #  短选项聚合：-rf / -fr / -f；排除长选项（--foo 里的 f 不算）
         if arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:]:
