@@ -83,6 +83,57 @@ class DoctorChecksTest(unittest.TestCase):
         self.assertEqual(check.status, "fail")
         self.assertIn("不可写", check.summary)
 
+    def test_config_dir_blocked_from_outside_is_not_called_a_permission_problem(self) -> None:
+        #  沙箱里跑的 doctor：EPERM 来自进程外面那一层，照"检查目录权限"去改什么也改不好
+        import errno
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg"
+            target.mkdir()
+            blocked = PermissionError(errno.EPERM, "Operation not permitted")
+            with mock.patch.object(Path, "write_text", side_effect=blocked):
+                check = diagnostics.check_config_dir(target)
+        self.assertEqual(check.status, "warn")
+        self.assertIn("沙箱", check.summary)
+        self.assertIn("终端", check.remedy)
+
+    def test_mcp_config_blocked_from_outside_is_not_called_corrupt(self) -> None:
+        import errno
+
+        from xiaoyu import mcp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp.json"
+            path.write_text("{}", encoding="utf-8")
+
+            def refuse(_path: Path) -> dict:
+                try:
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+                except OSError as exc:
+                    raise mcp.McpError("读不出来") from exc
+
+            with mock.patch.object(mcp, "config_paths", return_value=[path]), mock.patch.object(
+                mcp, "read_config_file", side_effect=refuse
+            ):
+                check = diagnostics.check_mcp_config(Path(tmp))
+        self.assertEqual(check.status, "warn")
+        self.assertNotIn("损坏", check.summary)
+        self.assertNotIn("JSON", check.remedy)
+
+    def test_one_crashing_check_does_not_take_the_rest_down(self) -> None:
+        #  查凭据那一项会去读本机的钥匙串，这里用不着，换成替身
+        quiet = diagnostics.Check("providers", "ok", "替身")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            diagnostics, "check_proxy", side_effect=RuntimeError("没料到的环境")
+        ), mock.patch.object(diagnostics, "check_providers", return_value=quiet):
+            checks = diagnostics.run_doctor(Path(tmp))
+        by_id = {check.id: check for check in checks}
+        self.assertEqual(by_id["proxy"].status, "fail")
+        self.assertIn("RuntimeError", by_id["proxy"].details[0])
+        self.assertIn("python", by_id)
+        self.assertIn("sessions", by_id)
+        self.assertGreaterEqual(len(checks), 13)
+
     def test_providers_never_echo_values(self) -> None:
         env = {"DEEPSEEK_API_KEY": "sk-SECRET-VALUE", "XIAOYU_BASE_URL": "", "XIAOYU_API_KEY": ""}
         with mock.patch.dict(os.environ, env, clear=False), mock.patch(

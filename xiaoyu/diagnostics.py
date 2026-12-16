@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import json
 import os
 import shutil
@@ -267,6 +268,26 @@ def check_install() -> Check:
     return Check("install", "ok", f"xiaoyu {__version__}（{form}）", details)
 
 
+#  "不许碰"而不是"没权限"的错误码：普通的权限问题是 EACCES；EPERM / EROFS 来自
+#  进程外面套的那一层——沙箱、只读挂载、系统保护
+_CONFINED_ERRNOS = (errno.EPERM, errno.EROFS)
+_CONFINED_REMEDY = (
+    "如果这次 doctor 是模型替你跑的，它在小羽自己的沙箱里（配置目录在里面本来就碰不到）："
+    "到终端里直接运行 xiaoyu doctor 再看"
+)
+
+
+def _confined(exc: BaseException) -> bool:
+    """这次失败像不像"进程被关在沙箱里"。
+
+    doctor 经常是模型在会话里替用户跑的，那时它在小羽自己的沙箱里：配置目录
+    只读、mcp.json 连读都不让。照常报"配置目录不可写""配置文件损坏"是误诊——
+    用户照着去改权限、改 JSON，什么也改不好。
+    """
+    cause = exc if isinstance(exc, OSError) else exc.__cause__
+    return isinstance(cause, OSError) and cause.errno in _CONFINED_ERRNOS
+
+
 def check_config_dir(config_dir: Path) -> Check:
     details = [str(config_dir)]
     if not config_dir.exists():
@@ -282,6 +303,11 @@ def check_config_dir(config_dir: Path) -> Check:
         probe.write_text("", encoding="utf-8")
         probe.unlink()
     except OSError as exc:
+        if _confined(exc):
+            return Check(
+                "config_dir", "warn", "配置目录在当前环境里写不了（像是在沙箱里运行）",
+                [*details, str(exc)], remedy=_CONFINED_REMEDY,
+            )
         return Check(
             "config_dir", "fail", "配置目录不可写", [*details, str(exc)],
             remedy="检查目录权限",
@@ -458,12 +484,17 @@ def check_mcp_config(workspace: Path) -> Check:
     dead: list[str] = []
     status = "ok"
     total = 0
+    unreadable = 0
     for path in mcp.config_paths(workspace):
         if not path.is_file():
             continue
         try:
             data = mcp.read_config_file(path)
         except mcp.McpError as exc:
+            if _confined(exc):
+                unreadable += 1
+                details.append(f"{path}：当前环境不让读（{exc.__cause__}）")
+                continue
             status = "fail"
             details.append(f"{path}：{exc}")
             continue
@@ -487,6 +518,11 @@ def check_mcp_config(workspace: Path) -> Check:
             dead += [f"{name} 的配置指向不存在的路径 {path!r}" for path in _dead_paths(entry)]
     if status == "fail":
         return Check("mcp_config", "fail", "MCP 配置文件损坏", details, remedy="修正 JSON 后重试")
+    if unreadable:
+        return Check(
+            "mcp_config", "warn", "MCP 配置在当前环境里读不到（像是在沙箱里运行），没有检查",
+            details, remedy=_CONFINED_REMEDY,
+        )
     if not details:
         return Check("mcp_config", "ok", "未配置 MCP server")
     if missing:
@@ -618,22 +654,39 @@ def run_doctor(workspace: Path | None = None) -> list[Check]:
 
     workspace = (workspace or Path.cwd()).resolve()
     config_dir = user_config_dir()
-    checks = [
-        check_install(),
-        check_python(),
-        check_config_dir(config_dir),
-        check_disk({"配置目录": config_dir, "工作区": workspace}),
-        check_providers(),
-        check_env(),
-        check_proxy(),
-        check_sandbox(),
-        check_bash_parser(),
-        check_tools(),
-        check_shell_integration(),
-        check_mcp_config(workspace),
-        check_sessions(sessions_dir()),
+    plan: list[tuple[str, Callable[[], Check]]] = [
+        ("install", check_install),
+        ("python", check_python),
+        ("config_dir", lambda: check_config_dir(config_dir)),
+        ("disk", lambda: check_disk({"配置目录": config_dir, "工作区": workspace})),
+        ("providers", check_providers),
+        ("env", check_env),
+        ("proxy", check_proxy),
+        ("sandbox", check_sandbox),
+        ("bash_parser", check_bash_parser),
+        ("tools", check_tools),
+        ("shell", check_shell_integration),
+        ("mcp_config", lambda: check_mcp_config(workspace)),
+        ("sessions", lambda: check_sessions(sessions_dir())),
     ]
-    return checks
+    return [_guarded(name, check) for name, check in plan]
+
+
+def _guarded(name: str, check: Callable[[], Check]) -> Check:
+    """单项检查自己崩了只坏这一项。
+
+    doctor 是东西坏了才会跑的命令：某一项碰上没料到的环境（读不了的目录、
+    形状奇怪的配置）抛出来，带走的是全部十几项——恰好在最需要它的时候什么都
+    看不到。崩掉的那一项如实标成 fail，并写明是检查本身出了错。
+    """
+    try:
+        return check()
+    except Exception as exc:  # noqa: BLE001 - 兜的就是没料到的
+        return Check(
+            name, "fail", "这一项检查自己出错了，没有结论",
+            [f"{type(exc).__name__}: {exc}"],
+            remedy="其余各项不受影响；这是 doctor 的缺陷，欢迎带上这一行报给我们",
+        )
 
 
 # ---------- --probe：最小真实请求 ----------
