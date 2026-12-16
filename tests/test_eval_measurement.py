@@ -218,5 +218,44 @@ class TestStateBasedGrading(unittest.TestCase):
         self.assertFalse(getattr(nothing_written(), "self_report", False))
 
 
+
+class TestRunAttribution(unittest.TestCase):
+    """分数得记在真正干活的那个模型名下。"""
+
+    def test_fallback_chain_from_the_environment_is_not_followed(self) -> None:
+        import os
+        import types
+        from unittest import mock
+
+        from xiaoyu.evals import runner
+        from xiaoyu.evals.harness import Case
+
+        seen: dict[str, object] = {}
+
+        class FakeAgent:
+            trace: list = []
+            _response_model = "served-by-gateway"
+
+            def __init__(self, config, toolbox) -> None:
+                seen["fallback_models"] = list(config.fallback_models)
+                self.usage = types.SimpleNamespace(
+                    prompt_tokens=0, completion_tokens=0, turns=0, snapshot=lambda: {}
+                )
+
+            def send(self, prompt: str) -> None:
+                return None
+
+        case = Case(name="probe", prompt="x", setup=lambda root: None,
+                    checks=[("恒过", lambda ctx: (True, ""))])
+        with mock.patch.dict(os.environ, {"XIAOYU_FALLBACK_MODELS": "other-a,other-b"}), \
+                mock.patch.object(runner, "Agent", FakeAgent), \
+                mock.patch.object(runner, "Toolbox", lambda config: None):
+            result = runner.run_case(case, "asked-for", None, verbose=False)
+        self.assertEqual(seen["fallback_models"], [])
+        self.assertEqual(result["model"], "asked-for")
+        self.assertEqual(result["served_model"], "served-by-gateway")
+        self.assertTrue(result["passed"])
+
+
 if __name__ == "__main__":
     unittest.main()

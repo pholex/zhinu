@@ -117,6 +117,10 @@ def run_case(case: Case, model: str, base_url: str | None, verbose: bool) -> dic
             enable_computer_use=False,
             max_iterations=case.max_iterations,
             request_timeout=REQUEST_TIMEOUT,
+            #  不跟随跑分机器上配的备用模型链：主模型一出错就换成别的模型接着跑，
+            #  case 照样有结果——只是这个结果记在了没干活的那个模型名下。
+            #  出错就让它出错，落到下面"基础设施故障，无法测量"那条路上
+            fallback_models=[],
             #  eval 是无人值守 + 全放行的，必须挡住"往系统 Python 里 pip install"。
             #  真实发生过：某个模型跑 pytest 失败后 pip install 到了系统 site-packages。
             extra_env={
@@ -208,6 +212,9 @@ def run_case(case: Case, model: str, base_url: str | None, verbose: bool) -> dic
             name: {"calls": calls, "in": prompt, "out": completion}
             for name, (calls, prompt, completion) in agent.usage.snapshot().items()
         },
+        #  服务端自报的型号（网关可能把请求的名字映射到别的东西上）。只记录不裁决：
+        #  别名、带日期的全名都是正当的不一致，判不了真假，留给看报告的人对
+        "served_model": getattr(agent, "_response_model", "") or None,
         "cost": (
             model_registry.cost(model, agent.usage.prompt_tokens, agent.usage.completion_tokens)
             if reported_usage
