@@ -150,6 +150,35 @@ class HandshakeTest(AcpCase):
         self.assertEqual(response["error"]["code"], -32602)
 
 
+class SkippedServerTest(AcpCase):
+    def test_servers_that_were_not_attached_are_named_to_the_user(self) -> None:
+        #  只打 stderr 的话编辑器里的人看不到：表现是"某个工具就是不存在"
+        acp = self.start_acp("text: ok\n")
+        acp.send(
+            {"jsonrpc": "2.0", "id": "init", "method": "initialize",
+             "params": {"protocolVersion": 1, "clientCapabilities": {}}}
+        )
+        acp.read_until(self.is_response("init"))
+        acp.send(
+            {"jsonrpc": "2.0", "id": "new", "method": "session/new",
+             "params": {"cwd": str(self.workspace), "mcpServers": [
+                 {"type": "sse", "name": "legacy-feed", "url": "https://example.invalid/sse",
+                  "headers": []},
+             ]}}
+        )
+        response, _ = acp.read_until(self.is_response("new"))
+        self.assertIn("result", response, response)
+        session_id = response["result"]["sessionId"]
+        notice, _ = acp.read_until(
+            lambda m: m.get("method") == "session/update"
+            and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk"
+        )
+        self.assertEqual(notice["params"]["sessionId"], session_id)
+        text = notice["params"]["update"]["content"]["text"]
+        self.assertIn("legacy-feed", text)
+        self.assertIn("没有接入", text)
+
+
 class EntryFormTest(AcpCase):
     """`xiaoyu acp` 子命令与 `--acp` 旗标必须是同一条路。
 
