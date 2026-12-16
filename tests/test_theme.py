@@ -157,6 +157,16 @@ class TestWidthBudget(unittest.TestCase):
         #  终端窄到离谱时不再让步：再减就没有可读信息量了
         self.assertGreaterEqual(ui.budget(60, width=50), 40)
 
+    def test_fit_counts_columns_not_characters(self) -> None:
+        #  全角字符一个占两列：按字符数截，一行中文会超出终端一倍
+        shown = ui.fit("改" * 200, width=80)
+        self.assertLessEqual(ui.display_width(shown), 80)
+        self.assertTrue(shown.endswith("…"))
+        self.assertGreaterEqual(ui.display_width(shown), 78)
+        self.assertEqual(ui.fit("改" * 40, width=80), "改" * 40)
+        mixed = ui.fit("abc" + "改" * 200, width=40)
+        self.assertLessEqual(ui.display_width(mixed), 40)
+
     def test_fit_uses_the_budget(self) -> None:
         self.assertEqual(len(ui.fit("y" * 200, 10, width=100)), 90)
 

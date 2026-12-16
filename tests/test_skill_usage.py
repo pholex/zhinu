@@ -46,6 +46,27 @@ class SkillUsageTest(unittest.TestCase):
         skill_usage._reset_for_test()  # 丢进程内缓存，强制从盘重读
         self.assertEqual(skill_usage.counts()["a"]["hits"], 1)
 
+    def test_flush_keeps_what_another_process_recorded_meanwhile(self) -> None:
+        #  两个进程各持一份启动时的快照：后落盘的不能把先落盘的抹掉
+        import json
+
+        for _ in range(3):
+            skill_usage.record_load("mine")
+        skill_usage.flush()
+        skill_usage.record_load("mine")
+        path = skill_usage._path()
+        other = json.loads(path.read_text(encoding="utf-8"))
+        other["theirs"] = {"hits": 5, "last": 123.0}
+        other["mine"]["hits"] += 10
+        path.write_text(json.dumps(other), encoding="utf-8")
+
+        skill_usage.flush()
+
+        merged = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(merged["theirs"]["hits"], 5)
+        self.assertEqual(merged["mine"]["hits"], 14)
+        self.assertEqual(skill_usage.counts()["theirs"]["hits"], 5)
+
     def test_corrupt_ledger_treated_as_empty(self) -> None:
         (self.root / skill_usage._USAGE_FILE).write_text("{not json", encoding="utf-8")
         skill_usage._reset_for_test()

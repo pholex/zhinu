@@ -5724,7 +5724,7 @@ class Agent:
             for call in pending.values():
                 try:
                     json.loads(call["function"]["arguments"] or "{}")
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     raise errors.StreamTruncated(
                         f"{route.qualified} 的流在工具调用 {call['function']['name'] or '?'} "
                         "的参数写到一半时结束，没有收尾信号"
@@ -5753,7 +5753,7 @@ class Agent:
             for index in sorted(pending):
                 try:
                     json.loads(pending[index]["function"]["arguments"] or "{}")
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     del pending[index]
                     dropped += 1
             #  丢掉的调用要连"下一步怎么办"一起说：没有这句，模型最常见的反应是
@@ -6421,7 +6421,7 @@ class Agent:
             #  参数里写成转义的半个代理对（"\ud83d"）解出来就是孤立代理项：
             #  拿去拼路径、喂钩子、发给 MCP server 都会在编码时抛
             args = surrogates.scrub_value(json.loads(raw_args))
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             if self._length_truncated:
                 #  这次回复撞了长度上限：参数不是写坏了，是没写完。"请给出合法
                 #  JSON"会让模型原样再来一次、在同一处再截一次

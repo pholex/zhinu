@@ -1899,7 +1899,7 @@ class Toolbox:
             #  宽进：模型偶尔把参数对象整个序列化成字符串
             try:
                 tool_input = json.loads(tool_input)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 return "ERROR: tool_input 必须是 JSON 对象（按 search_tool 返回的 schema 构造）。"
         if not isinstance(tool_input, dict):
             return "ERROR: tool_input 必须是 JSON 对象。"

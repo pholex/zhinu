@@ -92,7 +92,7 @@ def parse_keybindings(text: str) -> list[dict] | None:
         return []
     try:
         data = json.loads(stripped)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, list) else None
 

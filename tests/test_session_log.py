@@ -149,6 +149,49 @@ class SessionLogTest(SessionDirTestCase):
         session_log_module.install_exit_logging(log)
         return handlers[signal.SIGTERM]
 
+    @unittest.skipUnless(hasattr(__import__("signal"), "SIGHUP"), "没有 SIGHUP 的平台")
+    def test_inherited_sighup_ignore_is_left_alone(self):
+        #  nohup 起的进程继承了"忽略挂断"：装自己的处理器会把它盖掉
+        import signal
+
+        from xiaoyu import session_log as session_log_module
+
+        log = SessionLog.create("test-model", "/ws")
+        installed: dict[int, object] = {}
+        for patcher in (
+            mock.patch.dict(session_log_module._exit_logs, clear=True),
+            mock.patch.object(session_log_module, "_exit_hooks_installed", False),
+            mock.patch.object(session_log_module.atexit, "register"),
+            mock.patch.object(
+                session_log_module.signal, "getsignal",
+                side_effect=lambda sig: signal.SIG_IGN if sig == signal.SIGHUP else signal.SIG_DFL,
+            ),
+            mock.patch.object(
+                session_log_module.signal, "signal",
+                side_effect=lambda sig, handler: installed.setdefault(sig, handler),
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        session_log_module.install_exit_logging(log)
+        self.assertIn(signal.SIGTERM, installed)
+        self.assertNotIn(signal.SIGHUP, installed)
+
+    def test_replay_skips_lines_that_overflow_the_json_parser(self):
+        #  深嵌套抛 RecursionError、超长整数抛普通 ValueError：都不是 JSONDecodeError，
+        #  也都只该丢这一行，不该让整场会话 resume 不回来
+        log = SessionLog.create("test-model", "/ws")
+        log.append({"role": "user", "content": "前"})
+        with open(log.path, "a", encoding="utf-8") as handle:
+            handle.write('{"role":"user","content":' + "[" * 200000 + "\n")
+            handle.write('{"role":"user","content":1' + "0" * 5000 + "}\n")
+        log.append({"role": "user", "content": "后"})
+        from xiaoyu.session_log import load_messages
+
+        contents = [message.get("content") for message in load_messages(log.path)]
+        self.assertIn("前", contents)
+        self.assertIn("后", contents)
+
     def test_signal_landing_in_locked_write_does_not_deadlock(self):
         #  信号处理器跑在主线程、打断的可能正是持着 _mutex 的那段写入。_mutex
         #  不可重入：处理器再阻塞地抢它就是自己等自己，SIGTERM 之后进程永远退不出

@@ -20,7 +20,7 @@ merge 闸收回主干。与七襄（qixiang，一次性批量扇出）的分工�
 
 同步架构的适配（与"编排者挂起等唤醒"的事件驱动形态的刻意分叉）：
 - worker 在工作线程里跑，完成时进事件队列 + 搭通知轨道；总枢用
-  **chenshu_wait**（有界阻塞，默认 300s）显式等下一个事件，而不是结束
+  **chenshu_wait**（有界阻塞，默认 240s）显式等下一个事件，而不是结束
   回合等外部唤醒——xiaoyu 的回合由用户驱动，没有自续回合的机制，
   显式等待是同步回路里的正确形态。
 - worker 上限默认 4（XIAOYU_CHENSHU_MAX_WORKERS）：单机场景的保守值。
@@ -73,7 +73,9 @@ BUILD_TOOLS = ("read_file", "grep", "list_files", "write_file", "str_replace", "
 #  survey 成员另有 web_search / web_fetch（Agent 级条件挂载，见 _run_member 的开关）
 SURVEY_TOOLS = ("read_file", "grep", "list_files")
 REVIEW_TOOLS = ("read_file", "grep", "list_files", "bash")
-_WAIT_DEFAULT = 300
+#  等不到事件时多久回来一次。刻意比提示缓存的五分钟寿命短一截：整整等满五分钟
+#  再发下一次请求，正好落在缓存刚过期之后，这一轮的全部前文按未缓存的价重新计费
+_WAIT_DEFAULT = 240
 _WAIT_MAX = 600
 #  等事件时多久问一次"被打断了吗"
 _WAIT_POLL_SECONDS = 0.2

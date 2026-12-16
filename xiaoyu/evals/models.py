@@ -43,7 +43,7 @@ def load(path: Path | None = None) -> tuple[list[Candidate], dict[str, dict[str,
     """读一份数据文件，返回（候选清单, 单价表）。文件坏了当空处理，不让 eval 起不来。"""
     try:
         raw = json.loads((path or data_path()).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return [], {}
     candidates: list[Candidate] = []
     prices: dict[str, dict[str, float]] = {}

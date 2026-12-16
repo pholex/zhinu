@@ -205,6 +205,8 @@ from .events import (
 
 PROTOCOL_VERSION = 1
 
+#  建会话时跳过的 MCP server 最多点名几条（再多就只报数）
+_SKIPPED_SERVERS_SHOWN = 5
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
@@ -977,7 +979,7 @@ class AcpSink:
                     function = call.get("function") or {}
                     try:
                         args = json.loads(function.get("arguments") or "{}")
-                    except (json.JSONDecodeError, TypeError):
+                    except (ValueError, RecursionError, TypeError):
                         args = {}
                     if not isinstance(args, dict):
                         args = {}
@@ -1337,6 +1339,7 @@ class AcpServer:
         self._request_seq = 0
         self._closed = False
         self._mcp_note_shown = False
+        self._skipped_servers: list[str] = []
         #  initialize 时 client 声明的 fs.readTextFile：未保存缓冲区哨兵的开关
         self._client_fs_read = False
 
@@ -1455,7 +1458,7 @@ class AcpServer:
                     continue
                 try:
                     message = json.loads(line)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     self._fail(None, PARSE_ERROR, f"JSON 解析失败：{exc}")
                     continue
                 if not isinstance(message, dict):
@@ -1661,6 +1664,7 @@ class AcpServer:
             },
         )
         self._advertise_commands(session_id, session.agent)
+        self._tell_skipped_servers(session_id)
 
     def _handle_load_session(self, req_id: Any, params: dict[str, Any]) -> None:
         workspace = self._workspace_from(req_id, params)
@@ -1706,17 +1710,43 @@ class AcpServer:
             },
         )
         self._advertise_commands(session_id, session.agent)
+        self._tell_skipped_servers(session_id)
 
     def _client_servers(self, params: dict[str, Any]) -> "list[mcp.ServerSpec]":
         """client 随 session/new、session/load 下发的 mcpServers。
 
-        跳过的条目一律打 stderr：静默少几个 server 的表现是"某个工具就是不
-        存在"，离病因极远——正是这条协议面最该防的失败形态。
+        跳过的条目打 stderr，并留给 `_tell_skipped_servers` 在会话建好后告诉用户：
+        静默少几个 server 的表现是"某个工具就是不存在"，离病因极远——正是这条
+        协议面最该防的失败形态。只打 stderr 不够：编辑器里的人看不到它。
         """
         specs, skipped = client_server_specs(params.get("mcpServers"))
         for note in skipped:
             print(f"acp：client 下发的 MCP server 跳过 —— {note}", file=sys.stderr)
+        self._skipped_servers = list(skipped)
         return specs
+
+    def _tell_skipped_servers(self, session_id: str) -> None:
+        """把这次建会话时跳过的 MCP server 说给用户（跟在回包之后的一条正文）。"""
+        skipped, self._skipped_servers = self._skipped_servers, []
+        if not skipped:
+            return
+        shown = "\n".join(f"- {note}" for note in skipped[:_SKIPPED_SERVERS_SHOWN])
+        more = len(skipped) - _SKIPPED_SERVERS_SHOWN
+        if more > 0:
+            shown += f"\n- ……另有 {more} 条"
+        self._notify(
+            "session/update",
+            {
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": f"⚠ 编辑器下发的 MCP server 有 {len(skipped)} 条没有接入：\n{shown}\n\n",
+                    },
+                },
+            },
+        )
 
     def _idle_notice(self, session: _Session, item: dict[str, Any]) -> None:
         """会话空闲时到达的后台事件（后台任务结束、研究完成）：告诉 client 一声。

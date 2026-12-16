@@ -110,6 +110,36 @@ class EngineTest(unittest.TestCase):
         decision = engine.fire("PreToolUse", {"tool": "bash"}, tool_name="bash")
         self.assertEqual(decision, Decision(blocked=True, reason="不许这么干"))
 
+    def test_block_without_a_reason_names_the_hook(self):
+        cmd = _script_cmd(self.tmp, "mute.py", "import sys\nsys.exit(2)\n")
+        engine = self.engine([Hook("PreToolUse", cmd)])
+        decision = engine.fire("PreToolUse", {"tool": "bash"}, tool_name="bash")
+        self.assertTrue(decision.blocked)
+        self.assertIn("未给出理由", decision.reason)
+        self.assertIn("mute.py", decision.reason)
+
+    def test_slow_tool_hook_is_mentioned_once(self):
+        from unittest import mock
+
+        from xiaoyu import hooks as hooks_module
+
+        cmd = _script_cmd(self.tmp, "ok.py", "")
+        engine = self.engine([Hook("PreToolUse", cmd), Hook("Stop", cmd)])
+        with mock.patch.object(hooks_module, "_SLOW_SECONDS", 0.0):
+            engine.fire("PreToolUse", {"tool": "bash"}, tool_name="bash")
+            engine.fire("PreToolUse", {"tool": "bash"}, tool_name="bash")
+            #  一轮一次的事件不提醒：在那里跑测试本来就慢
+            engine.fire("Stop", {})
+        slow = [text for text in self.notices if "每次工具调用" in text]
+        self.assertEqual(len(slow), 1, self.notices)
+        self.assertIn("ok.py", slow[0])
+
+    def test_fast_hook_is_not_mentioned(self):
+        cmd = _script_cmd(self.tmp, "ok.py", "")
+        engine = self.engine([Hook("PreToolUse", cmd)])
+        engine.fire("PreToolUse", {"tool": "bash"}, tool_name="bash")
+        self.assertEqual([text for text in self.notices if "每次工具调用" in text], [])
+
     def test_exit0_allows_and_payload_reaches_stdin(self):
         out = self.tmp / "payload.json"
         cmd = _script_cmd(

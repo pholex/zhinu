@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -88,6 +89,15 @@ def plugins_root() -> Path:
     就放自己家里。
     """
     return user_config_dir() / "plugins"
+
+
+def data_root() -> Path:
+    """各插件包自己的数据目录的根：`<用户配置目录>/plugin-data/<包名>/`。
+
+    声明里的 `${…PLUGIN_DATA}` 指到这里。不放在安装目录里面：更新是整目录替换，
+    放里面的话包自己攒的缓存、登录态每次更新都清零。
+    """
+    return user_config_dir() / "plugin-data"
 
 
 def registry_path() -> Path:
@@ -286,6 +296,8 @@ def scan_bundle_skills(root: Path) -> tuple[str, ...]:
 
 #  声明里指代"这个包装在哪"的占位符（各家插件生态的写法）
 _ROOT_PLACEHOLDER = re.compile(r"\$\{(?:CLAUDE_|CODEX_|CURSOR_|XIAOYU_)?PLUGIN_ROOT\}")
+#  "这个包可以长期存东西的地方"：跨更新保留
+_DATA_PLACEHOLDER = re.compile(r"\$\{(?:CLAUDE_|CODEX_|CURSOR_|XIAOYU_)?PLUGIN_DATA\}")
 
 
 def _localize(plugin: str, server: str, entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -296,9 +308,14 @@ def _localize(plugin: str, server: str, entry: dict[str, Any]) -> tuple[dict[str
     换不了——启动时的工作目录不是包目录——只能如实报出来。
     """
     home = str(plugins_root() / plugin)
+    data = str(data_root() / plugin)
 
     def swap(value: Any) -> Any:
-        return _ROOT_PLACEHOLDER.sub(lambda _: home, value) if isinstance(value, str) else value
+        if not isinstance(value, str):
+            return value
+        #  数据目录不换的话会落到环境变量展开那一层——没有这个变量，展开成空串，
+        #  server 把数据写到 "/cache" 之类的地方或者干脆起不来，同样零提示
+        return _DATA_PLACEHOLDER.sub(lambda _: data, _ROOT_PLACEHOLDER.sub(lambda _: home, value))
 
     changed = dict(entry)
     changed["command"] = swap(entry.get("command"))
@@ -307,7 +324,14 @@ def _localize(plugin: str, server: str, entry: dict[str, Any]) -> tuple[dict[str
     if isinstance(entry.get("env"), dict):
         changed["env"] = {key: swap(value) for key, value in entry["env"].items()}
     if changed != entry:
-        return changed, f"{server} 会运行包内的程序（路径已指向安装目录 {home}）"
+        uses_data = any(_DATA_PLACEHOLDER.search(text) for text in _strings(entry))
+        uses_root = any(_ROOT_PLACEHOLDER.search(text) for text in _strings(entry))
+        told = []
+        if uses_root:
+            told.append(f"{server} 会运行包内的程序（路径已指向安装目录 {home}）")
+        if uses_data:
+            told.append(f"{server} 会把自己的数据存在 {data}（更新时保留，卸载时一并删除）")
+        return changed, "；".join(told)
     command = str(entry.get("command") or "")
     if command.startswith(("./", "../", ".\\", "..\\")):
         return entry, (
@@ -502,18 +526,8 @@ def _git(args: list[str], cwd: Path | None = None) -> str:
     from . import gitsafe
 
     #  联网模式：保留用户的凭据/代理配置，只钉执行面（见 gitsafe）
-    argv, env = gitsafe.prepare(args, cwd, network=True)
     try:
-        done = subprocess.run(
-            argv,
-            cwd=str(cwd) if cwd else None,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=CLONE_TIMEOUT,
-        )
+        done = gitsafe.run(args, str(cwd) if cwd else None, timeout=CLONE_TIMEOUT, network=True)
     except subprocess.TimeoutExpired as exc:
         raise PluginError(f"git {args[0]} 超过 {int(CLONE_TIMEOUT)} 秒没完成") from exc
     if done.returncode != 0:
@@ -737,6 +751,9 @@ def materialize(bundle_dir: Path, name: str) -> Path:
             os.replace(backup, target)
         raise
     shutil.rmtree(backup, ignore_errors=True)
+    #  声明里可能点名了数据目录：先建好，server 不必自己处理"目录不存在"
+    with contextlib.suppress(OSError):
+        (data_root() / name).mkdir(parents=True, exist_ok=True)
     return target
 
 
@@ -748,6 +765,8 @@ def uninstall_dir(name: str) -> bool:
     直接等于 `/etc`）就是一条删任意目录的命令。
     """
     target = plugins_root() / check_name(name)
+    #  数据目录跟着包走：留着的话重装同名包会读到上一个包（可能是另一个作者的）攒下的东西
+    shutil.rmtree(data_root() / name, ignore_errors=True)
     if not target.is_dir():
         return False
     shutil.rmtree(target)

@@ -102,7 +102,7 @@ def attach(session: Any, options: dict[str, Any]) -> None:
     for line in log.path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue  # load_messages already verified the sealed torn-tail contract.
         if not isinstance(record, dict):
             raise SessionStorageError("Question journal contains an invalid record")

@@ -47,6 +47,10 @@ _MAX_ENTRIES = 500
 
 _lock = threading.Lock()
 _counts: dict[str, dict] | None = None  # {name: {"hits": int, "last": epoch}}
+#  本进程记了、还没落盘的增量。落盘时在盘上最新的账本之上加这些，而不是把内存里
+#  那份整个盖回去：几个终端、serve 与 CLI 同时开着时，各自的内存账本都是启动那一刻的
+#  快照，整份覆盖就是后写的抹掉先写的
+_pending: dict[str, dict] = {}
 _dirty = False
 _last_flush = 0.0
 
@@ -59,6 +63,11 @@ def _load() -> dict[str, dict]:
     global _counts
     if _counts is not None:
         return _counts
+    _counts = _read()
+    return _counts
+
+
+def _read() -> dict[str, dict]:
     data: dict[str, dict] = {}
     with contextlib.suppress(OSError, ValueError):
         raw = json.loads(_path().read_text(encoding="utf-8"))
@@ -69,23 +78,29 @@ def _load() -> dict[str, dict]:
                         "hits": entry["hits"],
                         "last": float(entry.get("last", 0.0)),
                     }
-    _counts = data
     return data
 
 
 def _flush_locked() -> None:
-    global _dirty, _last_flush
-    counts = _counts or {}
+    global _counts, _dirty, _last_flush
+    #  重读盘上的账本再加上自己的增量：别的进程这段时间记的不能丢。没有文件锁——
+    #  两个进程恰好同时落盘时仍会丢一次增量，但窗口从"整个进程寿命"缩到一次读写之间
+    counts = _read()
+    for name, delta in _pending.items():
+        entry = counts.setdefault(name, {"hits": 0, "last": 0.0})
+        entry["hits"] += delta["hits"]
+        entry["last"] = max(entry["last"], delta["last"])
+    _counts = counts
     #  超限时按 last 保留最近使用的一批
     if len(counts) > _MAX_ENTRIES:
         keep = sorted(counts.items(), key=lambda kv: kv[1].get("last", 0.0), reverse=True)
         counts = dict(keep[:_MAX_ENTRIES])
-        _counts.clear()
-        _counts.update(counts)
+        _counts = counts
     path = _path()
     try:
         #  并发写（子 agent/七襄）各用各的临时文件，不撞
         fsguard.write_atomic(path, json.dumps(counts, ensure_ascii=False))
+        _pending.clear()
         _dirty = False
         _last_flush = time.monotonic()
     except OSError:
@@ -101,6 +116,9 @@ def record_load(name: str) -> None:
         entry = counts.setdefault(name, {"hits": 0, "last": 0.0})
         entry["hits"] += 1
         entry["last"] = time.time()
+        delta = _pending.setdefault(name, {"hits": 0, "last": 0.0})
+        delta["hits"] += 1
+        delta["last"] = entry["last"]
         _dirty = True
         if time.monotonic() - _last_flush >= _FLUSH_INTERVAL:
             _flush_locked()
@@ -179,6 +197,7 @@ def _reset_for_test() -> None:
     global _counts, _dirty, _last_flush
     with _lock:
         _counts = None
+        _pending.clear()
         _dirty = False
         _last_flush = 0.0
 

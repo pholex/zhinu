@@ -117,7 +117,7 @@ def replay_transcript(
                 function = call.get("function") or {}
                 try:
                     args = json.loads(function.get("arguments") or "{}")
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, RecursionError, TypeError):
                     args = {}
                 if not isinstance(args, dict):
                     args = {}

@@ -47,6 +47,13 @@ class DecideTest(unittest.TestCase):
             ("otlp", "http://c:4318/v1/traces"),
         )
 
+    def test_generic_endpoint_already_carrying_the_traces_path_is_not_doubled(self) -> None:
+        for value in ("http://c:4318/v1/traces", "http://c:4318/v1/traces/"):
+            self.assertEqual(
+                otel.decide({"OTEL_EXPORTER_OTLP_ENDPOINT": value}),
+                ("otlp", "http://c:4318/v1/traces"),
+            )
+
     def test_traces_endpoint_wins_and_is_used_verbatim(self) -> None:
         env = {
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://c:4318",

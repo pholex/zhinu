@@ -105,9 +105,11 @@ def decide(env: dict[str, str] | None = None) -> tuple[str, str]:
     traces = (env.get(ENV_TRACES_ENDPOINT) or "").strip()
     if traces:
         return "otlp", traces
-    base = (env.get(ENV_ENDPOINT) or "").strip()
+    base = (env.get(ENV_ENDPOINT) or "").strip().rstrip("/")
     if base:
-        return "otlp", base.rstrip("/") + TRACES_PATH
+        #  通用端点按规范是不带信号路径的根地址；照着别处的例子把完整的 traces
+        #  地址填进来的不少，再拼一次就成了 …/v1/traces/v1/traces，数据静默丢掉
+        return "otlp", base if base.endswith(TRACES_PATH) else base + TRACES_PATH
     return "off", ""
 
 
