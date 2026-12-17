@@ -44,52 +44,55 @@ class ScrubTest(unittest.TestCase):
 
 class SessionTest(AgentTestCase):
     def test_a_character_split_across_two_chunks_does_not_break_the_session(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            log = SessionLog.create("m", str(self.root), directory=Path(folder))
-            agent = self.build(
-                [
-                    [chunk("好 "), chunk(HIGH), chunk(LOW), chunk(" 完"), usage_chunk(10, 5)],
-                    [chunk("第二轮"), usage_chunk(10, 5)],
-                ],
-                session_log=log,
-            )
-            shown: list[str] = []
-            previous = agent.emit
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        log = SessionLog.create("m", str(self.root), directory=Path(folder))
+        self.addCleanup(log.close)  # 先于临时目录清理：Windows 删不掉还开着的锁文件
+        agent = self.build(
+            [
+                [chunk("好 "), chunk(HIGH), chunk(LOW), chunk(" 完"), usage_chunk(10, 5)],
+                [chunk("第二轮"), usage_chunk(10, 5)],
+            ],
+            session_log=log,
+        )
+        shown: list[str] = []
+        previous = agent.emit
 
-            def emit(event):
-                if isinstance(event, TextDelta):
-                    shown.append(event.text)
-                return previous(event)
+        def emit(event):
+            if isinstance(event, TextDelta):
+                shown.append(event.text)
+            return previous(event)
 
-            agent.emit = emit
-            agent.send("你好")
-            agent.send("继续")
+        agent.emit = emit
+        agent.send("你好")
+        agent.send("继续")
 
-            self.assertEqual(agent.messages[2]["content"], f"好 {EMOJI} 完")
-            json.dumps(agent.messages, ensure_ascii=False).encode("utf-8")
-            self.assertTrue(log.complete)
-            for piece in shown:
-                piece.encode("utf-8")
-            self.assertEqual("".join(shown[:3]), f"好 {EMOJI} 完")
-            on_disk = Path(log.path).read_text(encoding="utf-8")
-            self.assertIn(EMOJI, on_disk)
-            self.assertIn("第二轮", on_disk)
+        self.assertEqual(agent.messages[2]["content"], f"好 {EMOJI} 完")
+        json.dumps(agent.messages, ensure_ascii=False).encode("utf-8")
+        self.assertTrue(log.complete)
+        for piece in shown:
+            piece.encode("utf-8")
+        self.assertEqual("".join(shown[:3]), f"好 {EMOJI} 完")
+        on_disk = Path(log.path).read_text(encoding="utf-8")
+        self.assertIn(EMOJI, on_disk)
+        self.assertIn("第二轮", on_disk)
 
     def test_a_stray_half_in_the_prompt_is_replaced_before_it_enters_history(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            log = SessionLog.create("m", str(self.root), directory=Path(folder))
-            agent = self.build([[chunk("收到"), usage_chunk(10, 5)]], session_log=log)
-            agent.send(json.loads('"前半个 \\ud83d 在这"'))
-            json.dumps(agent.messages, ensure_ascii=False).encode("utf-8")
-            self.assertTrue(log.complete)
-            self.assertIn("�", Path(log.path).read_text(encoding="utf-8"))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        log = SessionLog.create("m", str(self.root), directory=Path(folder))
+        self.addCleanup(log.close)  # 先于临时目录清理：Windows 删不掉还开着的锁文件
+        agent = self.build([[chunk("收到"), usage_chunk(10, 5)]], session_log=log)
+        agent.send(json.loads('"前半个 \\ud83d 在这"'))
+        json.dumps(agent.messages, ensure_ascii=False).encode("utf-8")
+        self.assertTrue(log.complete)
+        self.assertIn("�", Path(log.path).read_text(encoding="utf-8"))
 
     def test_log_events_with_a_stray_half_are_still_written(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            log = SessionLog.create("m", str(self.root), directory=Path(folder))
-            log.event("error", detail=f"boom {HIGH}")
-            self.assertTrue(log.complete)
-            self.assertIn("boom �", Path(log.path).read_text(encoding="utf-8"))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        log = SessionLog.create("m", str(self.root), directory=Path(folder))
+        self.addCleanup(log.close)  # 先于临时目录清理：Windows 删不掉还开着的锁文件
+        log.event("error", detail=f"boom {HIGH}")
+        self.assertTrue(log.complete)
+        self.assertIn("boom �", Path(log.path).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
