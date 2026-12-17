@@ -61,7 +61,7 @@ xiaoyu-cua --help                                # 全部子命令
 `state` 返回窗口的无障碍树文本 + 一张窗口截图：
 
 ```
-[TextEdit（com.apple.TextEdit）窗口「未命名」 1200×800 坐标单位]
+[TextEdit（com.apple.TextEdit）窗口「未命名」 1200×800 坐标单位 观察 #12]
 无障碍树（[n] 是元素索引，@x,y 是中心坐标，actions: 列出可用的次级动作）：
 window "未命名"
   [12] textArea value="hello" (focused,editable) @600,420
@@ -88,6 +88,15 @@ menuBar
   出现，模型常常不知道焦点还在不在原处、接下来的键入会落在哪儿；所以每次都说一遍。
   焦点在密码框上时只说"是密码框"，不带值与选区。
 
+- 每次观察有一个编号（第一行的「观察 #N」）。坐标动作可以带 `observation` 点名依据的是
+  哪一次：不是这个应用最近的一次就拒绝——模型在照旧画面报坐标。不带编号也有一层核对：
+  应用的前台窗口换成了另一个（开了别的文档、弹了对话框），坐标一律拒绝；以前只核对
+  窗口尺寸，两个窗口一样大时会点进另一个窗口。
+- 弹出菜单、浮层、附着的面板各是独立的系统窗口，常常伸出主窗口之外。带截图观察时它们
+  各另截一张（最多三张），并报出每张的左上角在窗口坐标空间里的位置与大小；落在这些
+  区域里的坐标即使超出窗口范围也接受。截图按"屏幕区域 + 点名的窗口"截：系统会把附着
+  的子窗口并进窗口内容，按单个窗口截时菜单一伸出窗口，整张图就被压扁，和坐标对不上。
+
 ## 动作如何落地
 
 | 动作 | 优先路径 | 退路 |
@@ -99,6 +108,36 @@ menuBar
 
 合成输入会打断用户正在用的窗口——这是用公开 API 的代价。工具描述里要求模型在用户
 正在操作电脑时先确认。
+
+### 元素引用失效时重找
+
+应用重建了视图、列表里插了一行，模型手里的索引指的元素引用就失效了。这时不直接报
+"索引过期"：辅助进程把界面重走一遍，先看原身份（父路径、角色、序号、标识）还在不在；
+不在就按"形状"找——祖先链上每一层的角色与标识、元素自己的角色与标识都相同，只有
+同级序号不同。找到唯一的一个就接着做，并在结果里告诉模型它现在的索引；找到好几个
+不猜，回 -32004 并列出候选；自己没有标识的元素不按形状找。从没发出去过的索引照旧
+直接报过期。
+
+### 动作之后等界面稳定
+
+动作发出后先等固定的 0.25 秒，然后看三样：应用答不答话（0.5 秒内不答算没响应）、窗口
+的数量 / 标题 / 边框还在不在变、前台窗口里有没有在转的进度指示（进度圈、数值在变的
+进度条、还在加载的网页；只看靠前的 250 个节点，表格、列表、网页内部不进去）。还在忙
+就继续等，上限 `settleSeconds`（默认 3 秒，0 = 只等固定的一拍），到了上限在结果里照实
+说"界面还在忙，看到的可能是中间状态"。同一个应用连着两次等到上限，之后不再为它等
+（有的应用摆着一个永远在转的指示）。
+
+### 操作期间不让显示器休眠
+
+模型想一步要几十秒，这期间没有输入事件，显示器照常计时休眠，休眠多半跟着锁屏，下一步
+只能报"屏幕已锁定"。每处理一次读取或动作，就向系统声明接下来 `keepAwakeSeconds`
+（默认 120 秒）别让显示器闲置休眠，到时自动失效；不点亮已经熄灭的屏幕，不碰锁屏。
+`pmset -g assertions` 里看得到这条声明。开关 `keepDisplayAwake`（默认开）。
+
+```bash
+defaults write app.xiaoyu.computer-use settleSeconds -float 0        # 不多等
+defaults write app.xiaoyu.computer-use keepDisplayAwake -bool false  # 不拦显示器休眠
+```
 
 ## 用户介入
 
@@ -233,7 +272,9 @@ menuBar
 
 `paste` 走系统剪贴板：先把用户剪贴板的全部类型快照，写入要粘的内容（markdown 经系统
 转成 HTML 并附纯文本回退，html 另附纯文本），目标切前台后发 cmd+v，等应用读完再把原
-剪贴板还回去；中途用户自己复制了东西（changeCount 变了）就不覆盖。长文本、富文本用它
+剪贴板还回去；中途用户自己复制了东西（changeCount 变了）就不覆盖，并在结果里告诉模型
+"贴进去的可能不是你给的内容，先核对"——写入与应用读取之间隔着一次按键，这段时间里
+剪贴板换了内容，应用贴的就是换过的那份。还没按键就已经被改动的，不按键，回 -32012。长文本、富文本用它
 而不是逐字符键入。markdown 的标题、列表经系统转换会降级成带样式的段落，复杂排版给 html。
 
 `select_text` 走无障碍 `AXSelectedTextRange`，不动键鼠、不抢前台：在元素（或应用焦点
@@ -262,11 +303,11 @@ unix socket（默认 `~/Library/Application Support/xiaoyu/computer-use/ipc.sock
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `ping` | — | `apiVersion`、`accessibility`、`screenCapture` 是否已授权 |
-| `probe_activity` | — | 诊断：各类输入事件距今秒数与据此判断的"用户最近一次输入"；`watch` 给出键盘监听的状态 |
+| `probe_activity` | — | 诊断：各类输入事件距今秒数与据此判断的"用户最近一次输入"；`watch` 给出键盘监听的状态，`settleSeconds` 与 `awake{enabled,keepAwakeSeconds,remaining?}` 给出等稳定上限与唤醒声明 |
 | `probe_watch` | `seconds`, `post_own` | 诊断：像做动作那样把键盘监听开几秒（不发输入；`post_own` 时自己发一个打了记号的事件），回报这段时间里算作用户敲键盘的次数与是否见到 Esc。占着服务的锁，只用于排查 |
 | `probe_input` | `x`, `y`（可省） | 诊断：把鼠标挪到该屏幕坐标再读回，返回 `before` / `after` / `wanted`，用来判断合成事件是否生效 |
 | `list_apps` | — | 运行中的普通应用 `{id,name,pid,active}` |
-| `get_state` | `app`, `screenshot` | `app`、`window`、`space{width,height,scale}`、`tree`、`elements`、`truncated`、`focus{index?,role,label?,secure,selected_text?,selected_length?}`（应用没有焦点元素时省略）、`screenshot{png_base64,width,height}` 或 `screenshot_error` |
+| `get_state` | `app`, `screenshot` | `app`、`window`、`space{width,height,scale}`、`tree`、`elements`、`truncated`、`focus{index?,role,label?,secure,selected_text?,selected_length?}`（应用没有焦点元素时省略）、`observation`（观察编号）、`screenshot{png_base64,width,height}` 或 `screenshot_error`、`overlays[{png_base64,x,y,width,height}]`（临时界面各一张，位置是窗口坐标单位；没有时省略） |
 | `perform` | `app`, `action{kind,…}` | `{ok, note}` |
 
 `action.background: true`（可选，尽力而为的后台投递，见上节）。`action.kind`：`activate`（只切前台）、`click`（element 或 x/y；button、count 1–3、modifiers）、`double_click`、`type`
@@ -275,9 +316,9 @@ unix socket（默认 `~/Library/Application Support/xiaoyu/computer-use/ipc.sock
 pages 0.1–20）、`drag`（from_x/from_y/to_x/to_y）、`set_value`（element、value）、`action`
 （element、name）、`paste`（text；format=text/markdown/html；可带 element）、`select_text`
 （element 可省=焦点元素；text 子串，省略即全选；occurrence；mode=select/start/end）。
-数值参数超出范围按边界夹取，非有限数拒绝。
+带坐标的动作可加 `observation`（依据的观察编号）。数值参数超出范围按边界夹取，非有限数拒绝。
 
-错误码：-32001 未授权、-32002 找不到应用、-32003 应用名有歧义、-32004 元素索引过期、
+错误码：-32001 未授权、-32002 找不到应用、-32003 应用名有歧义、-32004 元素索引过期（重找不到，或找到多个）、
 -32005 没有窗口、-32006 不支持、-32007 屏幕已锁定、-32011 切不到前台（拒绝合成输入，
 避免按键落进别的窗口）、-32012 用户正在操作（静默期内拒绝，或多步动作中途中止；文案写明还要等多久、松开了什么）、
 -32013 只该由用户本人操作（系统认证界面、密码库、密码框）、-32014 用户按 Esc 叫停；

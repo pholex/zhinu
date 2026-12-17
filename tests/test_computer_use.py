@@ -417,6 +417,39 @@ class TestTool(ServiceCase):
         self.assertIn("截图不可用：未授权屏幕录制", out)
         self.assertIn("[1] x", out)
 
+    def test_state_numbers_the_observation_and_hands_over_overlay_screenshots(self):
+        shot = base64.b64encode(_PNG).decode()
+        overlays = [{"png_base64": shot, "x": 40, "y": -22, "width": 200, "height": 300},
+                    {"png_base64": "不是 base64", "x": 0, "y": 0, "width": 1, "height": 1}, "垃圾"]
+        self.service.replies["get_state"] = lambda p: _state("[1] x", observation=7, overlays=overlays)
+        with mock.patch.object(computer_use.time, "sleep"):
+            out = self.tool.handler(action="state", app="TextEdit")
+        self.assertIn("坐标单位 观察 #7]", out)
+        #  坏掉的那张不算数，也不占编号
+        self.assertIn("另有 1 张临时界面的截图", out)
+        self.assertIn("第 1 张左上角在 (40, -22)、大小 200×300", out)
+        self.assertEqual(len(self.toolbox.take_media()), 2)
+
+    def test_overlays_are_dropped_when_screenshot_is_off_or_malformed(self):
+        self.service.replies["get_state"] = lambda p: _state("[1] x", shot=False, overlays="垃圾", observation="七")
+        with mock.patch.object(computer_use.time, "sleep"):
+            out = self.tool.handler(action="state", app="TextEdit", screenshot=False)
+        self.assertNotIn("临时界面", out)
+        self.assertNotIn("观察 #", out)
+        self.assertEqual(self.toolbox.take_media(), [])
+
+    def test_observation_number_travels_only_with_coordinates(self):
+        self.service.replies["perform"] = {"ok": True}
+        self.service.replies["get_state"] = lambda p: _state("t", shot=False)
+        with mock.patch.object(computer_use.time, "sleep"):
+            self.tool.handler(action="click", app="A", x=10, y=20, observation=7)
+            self.tool.handler(action="drag", app="A", x=1, y=2, to_x=3, to_y=4, observation=7)
+            self.tool.handler(action="click", app="A", element=3, observation=7)
+        sent = [r["params"]["action"] for r in self.service.requests if r["method"] == "perform"]
+        self.assertEqual(sent[0], {"kind": "click", "x": 10.0, "y": 20.0, "observation": 7})
+        self.assertEqual(sent[1], {"kind": "drag", "from_x": 1.0, "from_y": 2.0, "to_x": 3.0, "to_y": 4.0, "observation": 7})
+        self.assertEqual(sent[2], {"kind": "click", "element": 3})
+
     def test_click_sends_perform_then_observes(self):
         self.service.replies["perform"] = {"ok": True, "note": "已通过无障碍动作按下"}
         self.service.replies["get_state"] = lambda p: _state("[1] x", shot=False)
