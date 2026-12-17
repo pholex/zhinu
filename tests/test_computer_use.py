@@ -342,6 +342,30 @@ class TestTool(ServiceCase):
         request = [r for r in self.service.requests if r["method"] == "get_state"][0]
         self.assertEqual(request["params"], {"app": "TextEdit", "screenshot": True})
 
+    def test_state_reports_focus_and_selection_even_when_tree_is_unchanged(self):
+        focus = {"index": 2, "role": "textField", "label": "正文", "secure": False,
+                 "selected_text": "你好", "selected_length": 2}
+        self.service.replies["get_state"] = lambda p: _state('[1] button "保存"\n[2] textField "正文"', shot=False, focus=focus)
+        with mock.patch.object(computer_use.time, "sleep"):
+            self.tool.handler(action="state", app="TextEdit", screenshot=False)
+            out = self.tool.handler(action="state", app="TextEdit", screenshot=False)
+        self.assertIn("没有变化", out)
+        self.assertIn("键盘焦点：[2] textField「正文」", out)
+        self.assertIn("选中的文本（2 字）：你好", out)
+
+    def test_state_flags_secure_focus_and_focus_outside_tree(self):
+        self.service.replies["get_state"] = lambda p: _state("[1] x", shot=False, focus={"role": "textField", "secure": True})
+        with mock.patch.object(computer_use.time, "sleep"):
+            out = self.tool.handler(action="state", app="TextEdit", screenshot=False)
+        self.assertIn("键盘焦点：textField（不在上面的树里）——这是密码框", out)
+        self.assertNotIn("选中的文本", out)
+
+    def test_state_without_focus_adds_nothing(self):
+        self.service.replies["get_state"] = lambda p: _state("[1] x", shot=False, focus="垃圾")
+        with mock.patch.object(computer_use.time, "sleep"):
+            out = self.tool.handler(action="state", app="TextEdit", screenshot=False)
+        self.assertNotIn("键盘焦点", out)
+
     def test_second_state_is_delta_and_screenshot_can_be_skipped(self):
         trees = iter(["\n".join(f"[{i}] b" for i in range(30)),
                       "\n".join(f"[{i}] b" for i in range(30)) + "\n[30] c"])

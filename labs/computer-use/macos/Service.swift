@@ -63,6 +63,61 @@ struct ServiceError: Error {
     static func invalid(_ what: String) -> ServiceError {
         ServiceError(code: -32602, message: what)
     }
+    static func protected(_ what: String) -> ServiceError {
+        ServiceError(code: -32013, message: what)
+    }
+}
+
+// MARK: - 让位给用户的地方
+
+/// 有些界面只该由用户本人操作：系统的认证与授权对话框（替用户点「允许」等于绕过他的同意），
+/// 密码库（读它的界面就是把里面的秘密交给模型），密码框（往里送内容等于经手口令）。
+/// 第一类没有开关；后两类默认拦，确有需要可以关：
+/// `defaults write app.xiaoyu.computer-use allowPasswordManagers -bool true`
+/// `defaults write app.xiaoyu.computer-use allowSecureFields -bool true`
+enum Protected {
+    //  系统自己的认证、授权、隐私许可界面
+    static let system: Set<String> = [
+        "com.apple.securityagent", "com.apple.loginwindow", "com.apple.localauthentication.uiagent",
+        "com.apple.coreservices.uiagent", "com.apple.usernotificationcenter",
+        "com.apple.accessibility.universalaccessauthwarn",
+        "com.apple.authenticationservicescore.authenticationservicesagent",
+    ]
+    //  密码库：系统自带的两个按全名，第三方按厂商前缀（同一家有多个版本与辅助进程）
+    static let vaults: Set<String> = ["com.apple.passwords", "com.apple.keychainaccess"]
+    static let vaultPrefixes = ["com.1password.", "com.agilebits.onepassword", "com.bitwarden.", "org.keepassxc.",
+                                "com.lastpass.", "com.dashlane."]
+
+    private static func flag(_ key: String) -> Bool { (UserDefaults.standard.object(forKey: key) as? Bool) ?? false }
+    static var allowsVaults: Bool { flag("allowPasswordManagers") }
+    static var allowsSecureFields: Bool { flag("allowSecureFields") }
+    //  用户自己追加的受保护应用（bundle id）：`defaults write … protectedApps -array com.example.bank`
+    static var extra: Set<String> {
+        Set((UserDefaults.standard.stringArray(forKey: "protectedApps") ?? []).map { $0.lowercased() })
+    }
+
+    static func check(_ app: AppRef) throws { try check(id: app.id, name: app.name) }
+
+    static func check(id rawID: String, name: String) throws {
+        let id = rawID.lowercased()
+        if system.contains(id) {
+            throw ServiceError.protected("「\(name)」是系统的认证 / 授权界面，只能由用户本人操作，小羽不读也不点。请告诉用户屏幕上有一个需要他亲自处理的系统对话框，等他处理完再继续。")
+        }
+        if extra.contains(id) {
+            throw ServiceError.protected("「\(name)」被用户列为受保护的应用（protectedApps），小羽不读也不操作它。请让用户自己完成这一步。")
+        }
+        if !allowsVaults, vaults.contains(id) || vaultPrefixes.contains(where: id.hasPrefix) {
+            throw ServiceError.protected("「\(name)」是密码库，读它的界面等于把里面的秘密交给模型，小羽默认不读也不操作。请让用户自己取出需要的内容；不要改用截图、剪贴板或别的工具绕过去。")
+        }
+    }
+
+    static func isSecureField(_ element: AXUIElement) -> Bool {
+        axString(element, kAXRoleAttribute) == "AXSecureTextField" || axString(element, kAXSubroleAttribute) == "AXSecureTextField"
+    }
+
+    static func secureFieldRefusal(_ app: AppRef) -> ServiceError {
+        ServiceError.protected("「\(app.name)」的输入焦点在密码框上，小羽不往密码框里送内容（键入、粘贴、设值都不做）。请让用户自己输入，输入完再继续；不要改用别的办法把口令填进去。")
+    }
 }
 
 // MARK: - 权限
@@ -125,6 +180,10 @@ enum Apps {
         if byName.count > 1 { throw ServiceError.ambiguous(q, byName.map { "\($0.name)（\($0.id)）" }) }
         //  没在跑：找得到 .app 就后台启动，启动是「让它有个窗口可读」的前置，不算动作
         guard let url = locate(q) else { throw ServiceError.appNotFound(q) }
+        //  受保护的应用不该先被拉起来再拒绝
+        if let id = Bundle(url: url)?.bundleIdentifier {
+            try Protected.check(id: id, name: url.deletingPathExtension().lastPathComponent)
+        }
         return try launch(url)
     }
 
@@ -296,6 +355,10 @@ final class Ledger {
     func element(_ index: Int) throws -> AXUIElement {
         guard let element = elements[index] else { throw ServiceError.stale(index) }
         return element
+    }
+    /// 反查：这个元素在最近一次遍历里拿的是几号（不在树里返回 nil）
+    func index(of element: AXUIElement) -> Int? {
+        elements.first { CFEqual($0.value, element) }?.key
     }
 }
 
@@ -507,13 +570,62 @@ func captureWindow(_ number: CGWindowID, space: Space) throws -> Data {
 /// 我们投递的每个事件都记时刻，落在这些时刻附近的系统输入算我们的；我们把光标放在哪
 /// 也记着，光标跑了就是人动的。不装事件监听（那要额外的输入监控权限），只读系统计时。
 enum Activity {
-    static let idleWindow: TimeInterval = 1.2
     static let cursorTolerance: CGFloat = 4
     private static let lock = NSLock()
     private static var posts: [Date] = []
     private static var expected: CGPoint?
-    private static let watched: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                                 .leftMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
+
+    /// 用户介入后的静默期按"手在哪儿"分三类：只是碰了一下指针，手很快就离开；点过、滚过、
+    /// 拖过说明手正握着鼠标在干活；敲过键盘则多半还在打字，词与词之间停一两秒很平常。
+    /// 所以指针最短、点击居中、键盘最长。拦什么也不一样：用户只是挪了挪鼠标，拦的是要动
+    /// 系统光标的动作（点击、滚动、拖拽），以及要先把目标应用切到前台的动作——前台一换，
+    /// 用户接下来那一下点击就落在被换掉的窗口上。只有目标应用已经在前台时的纯键盘动作放行：
+    /// 它既不抢光标也不换前台。点过或敲过，则所有合成输入都等。
+    /// 各自可配（秒，0 = 这一类不拦，上限 60）：
+    /// `defaults write app.xiaoyu.computer-use quietAfterKey -float 5`
+    enum Source: CaseIterable {
+        case pointer, click, key
+
+        var types: [CGEventType] {
+            switch self {
+            case .pointer: return [.mouseMoved]
+            case .click: return [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel]
+            case .key: return [.keyDown, .flagsChanged]
+            }
+        }
+        var defaultsKey: String {
+            switch self {
+            case .pointer: return "quietAfterPointer"
+            case .click: return "quietAfterClick"
+            case .key: return "quietAfterKey"
+            }
+        }
+        var fallback: TimeInterval {
+            switch self {
+            case .pointer: return 1.0
+            case .click: return 2.0
+            case .key: return 3.0
+            }
+        }
+        /// 这类用户活动拦不拦不动系统光标的纯键盘动作
+        var blocksKeyboardOnly: Bool { self != .pointer }
+        var what: String {
+            switch self {
+            case .pointer: return "动过鼠标指针"
+            case .click: return "点过、拖过或滚过鼠标"
+            case .key: return "敲过键盘"
+            }
+        }
+        var quiet: TimeInterval {
+            guard let number = UserDefaults.standard.object(forKey: defaultsKey) as? NSNumber,
+                  number.doubleValue.isFinite else { return fallback }
+            return min(max(number.doubleValue, 0), 60)
+        }
+    }
+
+    //  我们自己中止多步动作的那一刻：紧跟着发的"松开"事件会把同一时刻的用户事件认成我们的，
+    //  系统计时就看不出用户刚介入过，所以单独记一笔
+    private static var interruptedAt: Date?
 
     static func notePost() {
         lock.lock(); defer { lock.unlock() }
@@ -526,42 +638,86 @@ enum Activity {
         return posts.contains { abs($0.timeIntervalSince(at)) < 0.3 }
     }
 
-    /// 最近一次用户（非我们）输入距今秒数；没有或太久远返回 nil
-    static func secondsSinceUserInput() -> Double? {
+    /// 某一类里最近一次用户（非我们）输入距今秒数；没有或太久远返回 nil
+    private static func secondsSinceUserInput(_ source: Source, now: Date) -> Double? {
         var best: Double?
-        let now = Date()
-        for type in watched {
+        for type in source.types {
             let since = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
-            if since > 30 { continue }
+            if since > 90 { continue }
             if isOurs(now.addingTimeInterval(-since)) { continue }
             best = min(best ?? since, since)
+        }
+        if source == .click {
+            lock.lock(); let at = interruptedAt; lock.unlock()
+            if let at { let since = now.timeIntervalSince(at); if since >= 0, since <= 90 { best = min(best ?? since, since) } }
         }
         return best
     }
 
-    static func assertUserIdle() throws {
-        if let since = secondsSinceUserInput(), since < idleWindow {
-            VirtualCursor.shared.hide()
-            throw ServiceError(code: -32012, message: String(format: "用户正在操作电脑（%.1f 秒前有键鼠活动），已暂停合成输入，没有执行这个动作。请停下来问用户是否继续，或等用户停手后重试。", since))
+    /// 最近一次用户（非我们）输入距今秒数，不分类；没有或太久远返回 nil
+    static func secondsSinceUserInput() -> Double? {
+        let now = Date()
+        return Source.allCases.compactMap { secondsSinceUserInput($0, now: now) }.min()
+    }
+
+    /// 还在静默期里的那一类（多类同时命中取还要等最久的）：类别、距今秒数、还要等的秒数
+    /// `pointer` = 接下来的动作要不要动系统光标。
+    static func pendingQuiet(pointer: Bool = true) -> (source: Source, since: Double, remaining: Double)? {
+        let now = Date()
+        var worst: (source: Source, since: Double, remaining: Double)?
+        for source in Source.allCases where pointer || source.blocksKeyboardOnly {
+            guard let since = secondsSinceUserInput(source, now: now) else { continue }
+            let remaining = source.quiet - since
+            if remaining > 0, remaining > (worst?.remaining ?? 0) { worst = (source, since, remaining) }
         }
+        return worst
+    }
+
+    /// 合成输入前：用户刚介入过、静默期还没过就拒绝。不在这里睡到时间到——服务是单把全局锁，
+    /// 睡着会让别的连接一起等；立刻回错误，把还要等多久告诉调用方。
+    /// `switchingTo` 非 nil = 这是个纯键盘动作，只因为目标应用不在前台才被指针活动拦住；
+    /// 文案里把这个原因说出来，模型才知道不是键盘和鼠标在抢。
+    static func assertUserIdle(pointer: Bool = true, switchingTo: String? = nil) throws {
+        guard let hit = pendingQuiet(pointer: pointer) else { return }
+        VirtualCursor.shared.hide()
+        let why = switchingTo.flatMap { hit.source == .pointer ? "「\($0)」不在前台，把它切过去会打断用户正在进行的操作；" : nil } ?? ""
+        throw ServiceError(code: -32012, message: String(
+            format: "用户正在操作电脑（%.1f 秒前%@），\(why)这类活动之后要静默 %.1f 秒才恢复合成输入，还需等约 %.1f 秒。这个动作没有执行，没有按下任何键或鼠标键。请停下来问用户是否继续，或等用户停手后先 get_state 看现状再重试。",
+            hit.since, hit.source.what, hit.source.quiet, hit.remaining))
     }
 
     static func cursor() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+    /// 上一次中止之后有没有被问过；问一次即清。用来区分"动作中途被打断"与"还没开始就被拒绝"
+    private static var interruptPending = false
+    static func takeInterrupted() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let was = interruptPending
+        interruptPending = false
+        return was
+    }
     static func placed(_ point: CGPoint) { lock.lock(); expected = point; lock.unlock() }
     static func forget() { lock.lock(); expected = nil; lock.unlock() }
     /// 这次动作里我们动过系统光标吗（无障碍动作不动它，就没有"还回去"一说）
     static func moved() -> Bool { lock.lock(); defer { lock.unlock() }; return expected != nil }
 
-    /// 多步动作中途：光标不在我们放的位置 = 用户把它挪走了
-    static func assertCursorUntouched() throws {
-        if Input.backgroundPid != nil { return }
+    private static func cursorDisplaced() -> Bool {
+        if Input.backgroundPid != nil { return false }
         lock.lock(); let want = expected; lock.unlock()
-        guard let want else { return }
+        guard let want else { return false }
         let now = cursor()
-        if abs(now.x - want.x) > cursorTolerance || abs(now.y - want.y) > cursorTolerance {
-            forget()
-            throw ServiceError(code: -32012, message: "用户在动作进行中移动了鼠标，已中止剩余步骤（可能只做了一部分）。请 get_state 看现状，并问用户是否继续。")
-        }
+        return abs(now.x - want.x) > cursorTolerance || abs(now.y - want.y) > cursorTolerance
+    }
+
+    /// 光标还在我们放的位置吗（只问不抛，收尾时决定要不要把光标还回去）
+    static func cursorUntouched() -> Bool { !cursorDisplaced() }
+
+    /// 多步动作中途：光标不在我们放的位置 = 用户把它挪走了。`progress` 说清做到了哪一步；
+    /// 松开了哪些键由 `Service.perform` 在收尾时补进同一条文案。
+    static func assertCursorUntouched(progress: @autoclosure () -> String) throws {
+        guard cursorDisplaced() else { return }
+        lock.lock(); expected = nil; interruptedAt = Date(); interruptPending = true; lock.unlock()
+        VirtualCursor.shared.hide()
+        throw ServiceError(code: -32012, message: "用户在动作进行中移动了鼠标，已中止：\(progress())，剩余步骤没有执行。")
     }
 }
 
@@ -832,9 +988,12 @@ enum Input {
     }
 
     /// 合成输入前必须确认目标真在前台：否则按键会落进用户正在用的别的窗口
-    static func requireActive(_ app: AppRef) throws {
+    /// `pointer: false` 给不动系统光标的纯键盘动作用：用户只是挪了鼠标、且目标应用已经在
+    /// 前台时不拦它。目标应用不在前台就照拦——下面那次切前台会把用户的下一次点击带到别处。
+    static func requireActive(_ app: AppRef, pointer: Bool = true) throws {
         if backgroundPid != nil { return }
-        try Activity.assertUserIdle()
+        let switching = !app.app.isActive
+        try Activity.assertUserIdle(pointer: pointer || switching, switchingTo: !pointer && switching ? app.name : nil)
         //  刚被我们拉起的应用还没启动完就激活，激活会被吞掉；最多等 5 秒
         let launched = Date().addingTimeInterval(5)
         while !app.app.isFinishedLaunching && Date() < launched { Thread.sleep(forTimeInterval: 0.1) }
@@ -872,12 +1031,13 @@ enum Input {
     }
 
     static func click(at point: CGPoint, button: String, count: Int, flags: CGEventFlags) throws {
-        let (down, up, cgButton): (CGEventType, CGEventType, CGMouseButton) = switch button {
-        case "right": (.rightMouseDown, .rightMouseUp, .right)
-        case "middle": (.otherMouseDown, .otherMouseUp, .center)
-        default: (.leftMouseDown, .leftMouseUp, .left)
+        let (down, up, cgButton, buttonName): (CGEventType, CGEventType, CGMouseButton, String) = switch button {
+        case "right": (.rightMouseDown, .rightMouseUp, .right, "鼠标右键")
+        case "middle": (.otherMouseDown, .otherMouseUp, .center, "鼠标中键")
+        default: (.leftMouseDown, .leftMouseUp, .left, "鼠标左键")
         }
         try move(to: point)
+        defer { releaseAllHeld() }
         for n in 1...max(1, count) {
             let press = CGEvent(mouseEventSource: nil, mouseType: down, mouseCursorPosition: point, mouseButton: cgButton)
             let release = CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: point, mouseButton: cgButton)
@@ -885,45 +1045,94 @@ enum Input {
             release?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
             press?.flags = flags
             release?.flags = flags
-            try Activity.assertCursorUntouched()
+            try Activity.assertCursorUntouched(progress: "\(max(1, count)) 次点击里已完成 \(n - 1) 次")
             try post(press)
+            let token = hold(Held(name: buttonName, release: {
+                let event = CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: point, mouseButton: cgButton)
+                event?.flags = flags
+                return event
+            }))
             Thread.sleep(forTimeInterval: 0.04)
             try post(release)
+            unhold(token)
             if n < count { Thread.sleep(forTimeInterval: 0.08) }
         }
     }
 
-    //  拖拽进行中左键是按着的；中途出错（用户介入、事件构造失败、进程被终止）都必须抬起来，
-    //  否则用户之后的每次移动都成了拖拽
-    private static let buttonLock = NSLock()
-    private static var leftButtonHeldAt: CGPoint?
+    //  按下与抬起之间出任何岔子（用户介入、事件构造失败、进程被终止），按着的东西都必须抬起来：
+    //  鼠标键不抬，用户之后的每次移动都成了拖拽；键不抬，系统会当它一直按着而连发。
+    //  所以每次按下都登记一笔"怎么抬"，正常抬起后销账；剩下没销的由 `releaseAllHeld` 统一抬。
+    //  修饰键不在此列：我们从不单独发修饰键的按下事件，它们只作为标志位带在主键和鼠标事件上，
+    //  事件一过就不存在了，没有东西可松；抬起事件带着与按下时相同的标志位。
+    struct Held {
+        let name: String
+        let release: () -> CGEvent?
+    }
+    private static let heldLock = NSLock()
+    private static var held: [(token: Int, item: Held)] = []
+    private static var heldSerial = 0
+    private static var releasedNames: [String] = []
 
-    static func releaseLeftButtonIfHeld() {
-        buttonLock.lock(); let at = leftButtonHeldAt; leftButtonHeldAt = nil; buttonLock.unlock()
-        guard let at else { return }
-        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: at, mouseButton: .left)
-        try? post(up)
+    @discardableResult
+    static func hold(_ item: Held) -> Int {
+        heldLock.lock(); defer { heldLock.unlock() }
+        heldSerial += 1
+        held.append((heldSerial, item))
+        return heldSerial
+    }
+
+    static func unhold(_ token: Int) {
+        heldLock.lock(); defer { heldLock.unlock() }
+        held.removeAll { $0.token == token }
+    }
+
+    private static func rehold(_ token: Int, _ item: Held) {
+        heldLock.lock(); defer { heldLock.unlock() }
+        if let index = held.firstIndex(where: { $0.token == token }) { held[index].item = item }
+    }
+
+    /// 把还登记着的键和鼠标键全部抬起（后按的先抬）。抬了什么记下来，供收尾时写进给模型的文案。
+    static func releaseAllHeld() {
+        heldLock.lock(); let pending = held; held.removeAll(); heldLock.unlock()
+        for entry in pending.reversed() {
+            try? post(entry.item.release())
+            heldLock.lock(); releasedNames.append(entry.item.name); heldLock.unlock()
+        }
+    }
+
+    /// 取走"这次动作里被兜底抬起的东西"的名字（取后清空）
+    static func drainReleased() -> [String] {
+        heldLock.lock(); defer { heldLock.unlock() }
+        let names = releasedNames
+        releasedNames.removeAll()
+        return names
+    }
+
+    private static func leftUp(at point: CGPoint) -> Held {
+        Held(name: "鼠标左键", release: {
+            CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        })
     }
 
     static func drag(from: CGPoint, to: CGPoint) throws {
         try move(to: from)
+        defer { releaseAllHeld() }
         try post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left))
-        buttonLock.lock(); leftButtonHeldAt = from; buttonLock.unlock()
-        defer { releaseLeftButtonIfHeld() }
+        let token = hold(leftUp(at: from))
         Thread.sleep(forTimeInterval: 0.1)
         let steps = 12
         for i in 1...steps {
             let t = CGFloat(i) / CGFloat(steps)
             let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-            try Activity.assertCursorUntouched()
+            try Activity.assertCursorUntouched(progress: "拖拽走到第 \(i - 1)/\(steps) 步，没有拖到终点")
             try post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
             Activity.placed(p)
-            buttonLock.lock(); leftButtonHeldAt = p; buttonLock.unlock()
+            rehold(token, leftUp(at: p))
             Thread.sleep(forTimeInterval: 0.02)
         }
         Thread.sleep(forTimeInterval: 0.1)
-        buttonLock.lock(); leftButtonHeldAt = nil; buttonLock.unlock()
         try post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left))
+        unhold(token)
     }
 
     static func scroll(at point: CGPoint, direction: String, pixels rawPixels: Int) throws {
@@ -940,8 +1149,8 @@ enum Input {
         }
         //  分几步滚，很多视图对一次性大位移会丢量
         let steps = max(1, min(10, abs(pixels) / 120))
-        for _ in 0..<steps {
-            try Activity.assertCursorUntouched()
+        for step in 0..<steps {
+            try Activity.assertCursorUntouched(progress: "滚动 \(steps) 步里已完成 \(step) 步")
             try post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                              wheel1: vertical / Int32(steps), wheel2: horizontal / Int32(steps), wheel3: 0))
             Thread.sleep(forTimeInterval: 0.02)
@@ -966,10 +1175,14 @@ enum Input {
         let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
         let layout = Keyboard.layoutMap()
         var count = 0
+        var typed = 0
+        let total = text.count
+        defer { releaseAllHeld() }
         for ch in text {
+            defer { typed += 1 }
             if ch == "\n" || ch == "\r" { try chordRaw("Return"); continue }
             if ch == "\t" { try chordRaw("Tab"); continue }
-            if count % 8 == 0 { try Activity.assertCursorUntouched() }
+            if count % 8 == 0 { try Activity.assertCursorUntouched(progress: "\(total) 个字符里已键入前 \(typed) 个") }
             count += 1
             var flags: CGEventFlags = []
             var code: CGKeyCode = 0
@@ -997,8 +1210,15 @@ enum Input {
             down?.flags = flags
             up?.flags = flags
             try post(down)
+            let token = hold(Held(name: "「\(ch)」键", release: {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+                if let unicode { event?.keyboardSetUnicodeString(stringLength: unicode.count, unicodeString: unicode) }
+                event?.flags = flags
+                return event
+            }))
             Thread.sleep(forTimeInterval: 0.012)
             try post(up)
+            unhold(token)
             Thread.sleep(forTimeInterval: 0.012)
         }
     }
@@ -1063,9 +1283,16 @@ enum Input {
         let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
         down?.flags = flags
         up?.flags = flags
+        defer { releaseAllHeld() }
         try post(down)
+        let token = hold(Held(name: "「\(text.trimmingCharacters(in: .whitespaces))」的主键", release: {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+            event?.flags = flags
+            return event
+        }))
         Thread.sleep(forTimeInterval: 0.03)
         try post(up)
+        unhold(token)
     }
 
     static func flags(_ chord: String?) throws -> CGEventFlags {
@@ -1242,7 +1469,15 @@ final class Service {
                                  ("keyDown", .keyDown), ("flagsChanged", .flagsChanged)] {
                 per[name] = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
             }
-            return ["perType": per, "userSecondsAgo": Activity.secondsSinceUserInput() as Any]
+            var quiet: [String: Any] = [:]
+            for source in Activity.Source.allCases { quiet[source.defaultsKey] = source.quiet }
+            //  两种动作各看一遍：动系统光标或要切前台的，与目标应用已在前台时的纯键盘动作
+            for (name, pointer) in [("pending", true), ("pendingKeyboardOnly", false)] {
+                if let hit = Activity.pendingQuiet(pointer: pointer) {
+                    quiet[name] = ["after": hit.source.defaultsKey, "secondsAgo": hit.since, "remaining": hit.remaining]
+                }
+            }
+            return ["perType": per, "userSecondsAgo": Activity.secondsSinceUserInput() as Any, "quiet": quiet]
         case "probe_input":
             //  诊断用：把鼠标挪到指定屏幕坐标再读回，判断合成事件有没有真的生效
             try Permissions.ensureAccessibility()
@@ -1267,7 +1502,9 @@ final class Service {
 
     private func app(_ params: [String: Any]) throws -> AppRef {
         guard let query = params["app"] as? String else { throw ServiceError.invalid("缺少 app") }
-        return try Apps.resolve(query)
+        let app = try Apps.resolve(query)
+        try Protected.check(app)
+        return app
     }
 
     private func getState(_ params: [String: Any]) throws -> Any {
@@ -1316,6 +1553,7 @@ final class Service {
             }
         }
         ledger.finish()
+        let focus = focusInfo(app, ledger: ledger)
         var result: [String: Any] = [
             "app": app.json(),
             "window": ["title": window.title, "x": Int(window.frame.minX), "y": Int(window.frame.minY),
@@ -1325,6 +1563,7 @@ final class Service {
             "elements": ledger.elements.count,
             "truncated": walker.truncated,
         ]
+        if let focus { result["focus"] = focus }
         if wantShot {
             if let number = window.number {
                 do {
@@ -1340,6 +1579,25 @@ final class Service {
             }
         }
         return result
+    }
+
+    /// 键盘输入会落在哪儿、用户选中了什么：树里虽然有 (focused) 标记，但按 diff 回传时没变的行不出现，
+    /// 模型常常不知道焦点还在不在原处。单独给一份，每次都带。密码框只报"是密码框"，不带值与选区。
+    private func focusInfo(_ app: AppRef, ledger: Ledger) -> [String: Any]? {
+        let root = AXUIElementCreateApplication(app.pid)
+        guard let focus = axElement(attribute(root, kAXFocusedUIElementAttribute)) else { return nil }
+        let role = axString(focus, kAXRoleAttribute) ?? "AXUnknown"
+        let secure = Protected.isSecureField(focus)
+        var info: [String: Any] = ["role": lowerFirst(role.hasPrefix("AX") ? String(role.dropFirst(2)) : role), "secure": secure]
+        if let n = ledger.index(of: focus) { info["index"] = n }
+        if let label = axString(focus, kAXTitleAttribute) ?? axString(focus, kAXDescriptionAttribute), !label.isEmpty {
+            info["label"] = clip(label, 120)
+        }
+        if !secure, let selected = axString(focus, kAXSelectedTextAttribute), !selected.isEmpty {
+            info["selected_text"] = clip(selected, 2000)
+            info["selected_length"] = selected.count
+        }
+        return info
     }
 
     //  每种动作一个函数；共享的解析与核对在 ActionContext 里。新加动作：Actions 里写函数、表里登记一行。
@@ -1363,22 +1621,43 @@ final class Service {
         let context = ActionContext(app: app, action: action, ledger: ledgers[app.pid], space: spaces[app.pid],
                                     live: try? pickWindow(app), background: background)
         Activity.forget()
+        _ = Activity.takeInterrupted()
+        _ = Input.drainReleased()
         Input.backgroundPid = background ? app.pid : nil
         Input.backgroundWindow = background ? context.live?.number : nil
         let cursorBefore = Activity.cursor()
         defer {
+            //  兜底：动作函数各自会抬，这里再扫一遍（要在清掉后台投递目标之前，抬起事件才投得对地方）
+            Input.releaseAllHeld()
             Input.backgroundPid = nil
             Input.backgroundWindow = nil
             //  光标已被用户挪走、或用户刚有活动，就不碰
             if !background, Service.restoresCursor.contains(kind), Activity.moved(),
-               (try? Activity.assertCursorUntouched()) != nil, Activity.secondsSinceUserInput().map({ $0 > 0.5 }) ?? true {
+               Activity.cursorUntouched(), Activity.secondsSinceUserInput().map({ $0 > 0.5 }) ?? true {
                 let restore = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: cursorBefore, mouseButton: .left)
                 Activity.notePost()
                 restore?.post(tap: .cghidEventTap)
             }
             Activity.forget()
         }
-        let note = try run(context)
+        let note: String
+        do {
+            note = try run(context)
+        } catch let error as ServiceError {
+            //  动作半途而废：把"松开了什么"补进文案。模型据此知道系统里没有留下按着的键，
+            //  也知道这一步没做完，不该原样重发。还没开始就被拒绝的（静默期、参数错）原样抛
+            Input.releaseAllHeld()
+            let released = Input.drainReleased()
+            let interrupted = Activity.takeInterrupted()
+            if released.isEmpty && !interrupted { throw error }
+            let held = released.isEmpty
+                ? "中止时没有键或鼠标键处于按下状态；修饰键只随事件携带，不会留在按下状态。"
+                : "已松开中止时仍按住的：\(released.joined(separator: "、"))；修饰键只随事件携带，不会留在按下状态。"
+            let next = interrupted
+                ? "不要原样重发这一步：请先 get_state 看现状，并问用户是否继续。"
+                : "这个动作可能只做了一部分，请先 get_state 看现状再决定下一步。"
+            throw ServiceError(code: error.code, message: "\(error.message)\(held)\(next)")
+        }
         //  给界面一点反应时间再回，调用方紧接着的 get_state 就不会拍到半成品
         Thread.sleep(forTimeInterval: 0.25)
         return ["ok": true, "note": note]
@@ -1416,6 +1695,19 @@ struct ActionContext {
         }
         guard let ledger else { throw ServiceError.stale(index) }
         return try ledger.element(index)
+    }
+
+    /// 送文字之前：目标（点名的元素，否则应用的焦点元素）是密码框就拒绝。读得到焦点且不是密码框
+    /// 就放行——系统的"安全输入"状态是全局的，别的应用（比如开了安全键盘输入的终端）占着时
+    /// 不该连累这里；只有读不到焦点、目标又正在前台且系统处于安全输入状态时，才按最坏情况拒绝。
+    func refuseSecureField(_ element: AXUIElement? = nil) throws {
+        if Protected.allowsSecureFields { return }
+        let target = element ?? axElement(attribute(AXUIElementCreateApplication(app.pid), kAXFocusedUIElementAttribute))
+        if let target {
+            if Protected.isSecureField(target) { throw Protected.secureFieldRefusal(app) }
+            return
+        }
+        if app.app.isActive, IsSecureEventInputEnabled() { throw Protected.secureFieldRefusal(app) }
     }
 
     /// 给了 element 就用它，否则取应用当前的焦点元素
@@ -1534,6 +1826,7 @@ enum Actions {
 
     static func type(_ c: ActionContext) throws -> String {
         let text = try c.requireString("text")
+        try c.refuseSecureField(c.hasElement ? try c.element() : nil)
         if c.hasElement {
             let el = try c.element()
             c.flashCursor(at: el)
@@ -1551,7 +1844,7 @@ enum Actions {
                AXUIElementSetAttributeValue(focus, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success {
                 return "已经无障碍插入到焦点输入框（未经键盘、未切前台）"
             }
-            if !c.background { try Input.requireActive(c.app) }
+            if !c.background { try Input.requireActive(c.app, pointer: false) }
         }
         try Input.type(text)
         return c.background ? "已把键盘事件投给后台进程（应用是否接收取决于它自己）" : "已按键盘方式键入"
@@ -1559,7 +1852,7 @@ enum Actions {
 
     static func key(_ c: ActionContext) throws -> String {
         let chord = try c.requireString("key")
-        try Input.requireActive(c.app)
+        try Input.requireActive(c.app, pointer: false)
         try Input.chord(chord)
         return "已按下 \(chord)"
     }
@@ -1603,7 +1896,8 @@ enum Actions {
     static func paste(_ c: ActionContext) throws -> String {
         let text = try c.requireString("text")
         let format = (c.string("format") ?? "text").lowercased()
-        if c.hasElement { try c.clickInto(try c.element()) } else { try Input.requireActive(c.app) }
+        try c.refuseSecureField(c.hasElement ? try c.element() : nil)
+        if c.hasElement { try c.clickInto(try c.element()) } else { try Input.requireActive(c.app, pointer: false) }
         try Clipboard.paste(text, format: format)
         return "已经剪贴板粘贴（\(format)），原剪贴板内容已恢复"
     }
@@ -1657,6 +1951,7 @@ enum Actions {
 
     static func setValue(_ c: ActionContext) throws -> String {
         let el = try c.element()
+        try c.refuseSecureField(el)
         c.flashCursor(at: el)
         let value = try c.requireString("value")
         guard axSettable(el, kAXValueAttribute) else { throw ServiceError.unsupported("元素的值不可直接设置；改用 click 聚焦后 type，或 key cmd+a 再 type") }
@@ -1726,7 +2021,7 @@ final class Server {
     /// 退出前把可能留在系统里的状态收干净：输入源切回、按着的鼠标键抬起、socket 文件删掉
     func shutdown() {
         Keyboard.restore()
-        Input.releaseLeftButtonIfHeld()
+        Input.releaseAllHeld()
         if fd >= 0 { close(fd); fd = -1 }
         unlink(path)
     }
