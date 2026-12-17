@@ -24,6 +24,7 @@ import Carbon.HIToolbox
 import Darwin
 import Foundation
 import ImageIO
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
@@ -339,13 +340,14 @@ final class Ledger {
     private var byKey: [String: Int] = [:]
     private var lastSeen: [String: Int] = [:]
     private(set) var elements: [Int: AXUIElement] = [:]
+    private var keys: [Int: String] = [:]
     private var next = 1
     private var walk = 0
 
     func begin() { elements = [:]; walk += 1 }
     func index(for key: String, element: AXUIElement) -> Int {
         let n: Int
-        if let known = byKey[key] { n = known } else { n = next; next += 1; byKey[key] = n }
+        if let known = byKey[key] { n = known } else { n = next; next += 1; byKey[key] = n; keys[n] = key }
         elements[n] = element
         lastSeen[key] = walk
         return n
@@ -353,12 +355,32 @@ final class Ledger {
     /// 网页换页、列表翻页会不停造新键：50 次遍历没再出现的忘掉，再出现拿新号。每 10 次清一回。
     func finish() {
         guard walk % 10 == 0 else { return }
-        for (key, seen) in lastSeen where seen < walk - 50 { lastSeen[key] = nil; byKey[key] = nil }
+        for (key, seen) in lastSeen where seen < walk - 50 {
+            lastSeen[key] = nil
+            if let n = byKey.removeValue(forKey: key) { keys[n] = nil }
+        }
     }
     func element(_ index: Int) throws -> AXUIElement {
         guard let element = elements[index] else { throw ServiceError.stale(index) }
         return element
     }
+    /// 这个号发出去过、还没被忘掉（重找的前提：不认识的号无从找起）
+    func knows(_ index: Int) -> Bool { keys[index] != nil }
+
+    /// 元素的"形状"：身份键去掉同级序号。列表插了一行、视图重建后，同一个元素的序号会变，
+    /// 但祖先链上每一层的角色与标识、它自己的角色与标识不变。自己没有标识的不给形状——
+    /// 那样的元素彼此分不清，按形状找等于瞎猜。
+    private static func shape(_ key: String) -> String? {
+        guard !key.hasSuffix(":") else { return nil }
+        return key.replacingOccurrences(of: #"\[\d+\]"#, with: "", options: .regularExpression)
+    }
+
+    /// 最近一次遍历里，与 index 当初同形状的元素有哪些（号从小到大）
+    func sameShape(as index: Int) -> [Int] {
+        guard let key = keys[index], let wanted = Ledger.shape(key) else { return [] }
+        return elements.keys.filter { n in keys[n].flatMap(Ledger.shape) == wanted }.sorted()
+    }
+
     /// 反查：这个元素在最近一次遍历里拿的是几号（不在树里返回 nil）
     func index(of element: AXUIElement) -> Int? {
         elements.first { CFEqual($0.value, element) }?.key
@@ -388,6 +410,9 @@ struct Walker {
     var lines: [String] = []
     var count = 0
     var truncated = false
+    //  走到的临时界面（弹出菜单、浮层、附着在窗口上的面板）的屏幕框：它们各是一个独立的系统窗口，
+    //  主窗口的截图里没有，要另截
+    var surfaces: [CGRect] = []
     //  整棵树的时间预算：目标应用卡住时每个属性调用都要等到消息超时，没有预算一次 get_state 能等几分钟
     let deadline = Date().addingTimeInterval(8)
 
@@ -401,6 +426,7 @@ struct Walker {
         let frame = rectValue(attrs[10], attrs[11])
         //  收起的菜单在无障碍树里仍挂着全部菜单项，只是尺寸为零：整棵跳过
         if role == "AXMenu" || role == "AXMenuItem", let f = frame, f.width < 1 || f.height < 1 { return }
+        if ["AXMenu", "AXSheet", "AXPopover"].contains(role), let f = frame, f.width >= 8, f.height >= 8 { surfaces.append(f) }
         let subrole = stringValue(attrs[1])
         let title = stringValue(attrs[2])
         let desc = stringValue(attrs[3])
@@ -531,7 +557,35 @@ func windowNumber(pid: pid_t, frame: CGRect, title: String) -> CGWindowID? {
     return best.0
 }
 
-func captureWindow(_ number: CGWindowID, space: Space) throws -> Data {
+/// 临时界面的框 → 它们各自的系统窗口（号 + 屏幕框）。按重叠比例对：菜单窗口比无障碍报的框
+/// 略大一圈（阴影、圆角），所以不要求边框相等。最多取三个，靠前的优先。
+func surfaceWindows(pid: pid_t, frames: [CGRect], excluding main: CGWindowID) -> [(CGWindowID, CGRect)] {
+    guard !frames.isEmpty,
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    var found: [(CGWindowID, CGRect)] = []
+    for info in list {
+        guard (info[kCGWindowOwnerPID as String] as? Int32) == pid,
+              let number = info[kCGWindowNumber as String] as? UInt32, number != main,
+              let bounds = info[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+        let rect = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
+        guard rect.width >= 8, rect.height >= 8 else { continue }
+        let matches = frames.contains { frame in
+            let overlap = frame.intersection(rect)
+            guard !overlap.isNull else { return false }
+            let shared = overlap.width * overlap.height
+            return shared / (frame.width * frame.height + rect.width * rect.height - shared) > 0.5
+        }
+        if matches { found.append((number, rect)) }
+        if found.count == 3 { break }
+    }
+    return found
+}
+
+/// 截 space.frame 这一块屏幕区域里、指定的那几个窗口（number 加上 extra）。
+/// 不按"单个窗口"截：系统把附着在窗口上的子窗口（弹出菜单、面板）并进同一份内容，菜单伸出窗口之外时
+/// 内容区比窗口大，整片内容会被压进窗口大小的图里，图上的位置就和坐标空间对不上了。按屏幕区域截，
+/// 只画点名的窗口，区域多大图就多大。找不到窗口所在的显示器时退回按单个窗口截。
+func captureWindow(_ number: CGWindowID, space: Space, with extra: [CGWindowID] = []) throws -> Data {
     try Permissions.ensureScreenCapture()
     let semaphore = DispatchSemaphore(value: 0)
     var image: CGImage?
@@ -542,12 +596,19 @@ func captureWindow(_ number: CGWindowID, space: Space) throws -> Data {
             semaphore.signal()
             return
         }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()
+        let center = CGPoint(x: space.frame.midX, y: space.frame.midY)
+        let filter: SCContentFilter
+        if let display = content?.displays.first(where: { $0.frame.contains(center) }) {
+            let wanted = [number] + extra
+            filter = SCContentFilter(display: display, including: content?.windows.filter { wanted.contains($0.windowID) } ?? [window])
+            config.sourceRect = space.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        } else {
+            filter = SCContentFilter(desktopIndependentWindow: window)
+        }
         config.width = max(1, space.width)
         config.height = max(1, space.height)
         config.showsCursor = false
-        config.captureResolution = .best
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { result, error in
             image = result
             failure = error
@@ -875,6 +936,145 @@ enum Watch {
     }
 }
 
+// MARK: - 动作之后等界面稳定
+
+/// 动作发出去只是开始：窗口还在滑出来、进度圈还在转、网页还在加载时就去观察，拍到的是半成品，
+/// 模型会照着半成品做下一步。固定等一拍不够，一直等又太慢：先等一拍，界面还在忙就再等，
+/// 有上限（settleSeconds，默认 3 秒，0 = 只等固定的一拍），到了上限照实告诉模型。
+/// 看三样：应用答不答话、窗口的数量 / 标题 / 边框是不是还在变、前台窗口里有没有在转的进度指示。
+enum Settle {
+    static let beat = 0.25
+    private static var chronic: [pid_t: Int] = [:]
+
+    static var cap: Double {
+        clampDouble((UserDefaults.standard.object(forKey: "settleSeconds") as? NSNumber)?.doubleValue ?? 3, 0, 15)
+    }
+
+    /// 应用答话就给窗口的样子（数量 + 前台窗口标题与边框 + 应用级子元素个数）；不答话返回 nil
+    private static func signature(_ root: AXUIElement) -> String? {
+        var raw: AnyObject?
+        let result = AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &raw)
+        if result == .cannotComplete { return nil }
+        let window = axElement(raw)
+        let frame = window.flatMap(axFrame) ?? .zero
+        let title = window.flatMap { axString($0, kAXTitleAttribute) } ?? ""
+        let windows = (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        let children = (attribute(root, kAXChildrenAttribute) as? [AXUIElement])?.count ?? 0
+        return "\(windows)|\(children)|\(title)|\(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height))"
+    }
+
+    /// 前台窗口里在转的东西。只看靠前的两百多个节点、最多花 0.2 秒；表格、列表、网页里面不进去
+    /// （又大，里面的进度条多半是常驻的）。进度条只有数值在变才算忙：停在那儿不动的是摆设。
+    private static func spinning(_ root: AXUIElement, previous: inout [String]) -> String? {
+        guard let window = axElement(attribute(root, kAXFocusedWindowAttribute)) else { return nil }
+        let deadline = Date().addingTimeInterval(0.2)
+        var queue = [window]
+        var seen = 0
+        var bars: [String] = []
+        var reason: String?
+        while !queue.isEmpty, seen < 250, Date() < deadline {
+            let node = queue.removeFirst()
+            seen += 1
+            let attrs = axMany(node, [kAXRoleAttribute, kAXChildrenAttribute, kAXValueAttribute, "AXElementBusy"])
+            let role = stringValue(attrs[0]) ?? ""
+            if role == "AXBusyIndicator" { reason = "有进度圈在转"; break }
+            if role == "AXProgressIndicator" { bars.append(stringValue(attrs[2]) ?? "?") }
+            if role == "AXWebArea" {
+                if boolValue(attrs[3]) == true { reason = "网页还在加载"; break }
+                continue
+            }
+            if ["AXTable", "AXOutline", "AXList", "AXMenuBar"].contains(role) { continue }
+            if let children = attrs[1] as? [AXUIElement] { queue.append(contentsOf: children) }
+        }
+        if reason == nil, !bars.isEmpty, !previous.isEmpty, bars != previous { reason = "进度条还在走" }
+        let first = previous.isEmpty && !bars.isEmpty
+        previous = bars
+        //  第一次看到进度条还没法比：再看一眼才知道它走没走
+        return reason ?? (first ? "" : nil)
+    }
+
+    /// 等到界面稳定或到上限。返回要告诉模型的话（稳定了返回 nil）。
+    static func wait(_ app: AppRef) -> String? {
+        let root = AXUIElementCreateApplication(app.pid)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        let before = signature(root)
+        Thread.sleep(forTimeInterval: beat)
+        let limit = cap
+        guard limit > 0 else { return nil }
+        let started = Date()
+        var last = before
+        var bars: [String] = []
+        var why = ""
+        var first = true
+        while true {
+            let now = signature(root)
+            var busy: String?
+            if now == nil { busy = "应用暂时没有响应" }
+            else if now != last { busy = "窗口还在变化" }
+            else if let spin = spinning(root, previous: &bars) { busy = spin }
+            last = now
+            guard let busy else { chronic[app.pid] = nil; return nil }
+            if !busy.isEmpty { why = busy }
+            //  有的应用摆着一个永远在转的指示：连着两次等到上限都没停，之后就不为它等了
+            if first, !busy.isEmpty, (chronic[app.pid] ?? 0) >= 2 { return nil }
+            first = false
+            let waited = Date().timeIntervalSince(started)
+            if waited >= limit {
+                guard !why.isEmpty else { return nil }
+                chronic[app.pid] = (chronic[app.pid] ?? 0) + 1
+                return String(format: "注意：这一步之后界面还在忙（%@），已多等 %.0f 秒仍未停，接下来看到的可能是中间状态；需要的话稍后再 get_state 确认", why, waited)
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+}
+
+// MARK: - 操作期间不让显示器休眠
+
+/// 模型想一步要几十秒，这期间没有任何输入事件：显示器照常计时休眠，一休眠多半跟着锁屏，
+/// 下一步就只能报"屏幕已锁定"。所以每处理一次读取或动作，就向系统声明"接下来一段时间别让
+/// 显示器休眠"（keepAwakeSeconds，默认 120 秒），到时自动失效——不是常驻，小羽不再操作，
+/// 显示器就按用户自己的设置休眠。只拦"闲置休眠"，不点亮已经熄灭的屏幕，也不碰锁屏。
+/// 开关：keepDisplayAwake。
+enum Awake {
+    private static var assertion: IOPMAssertionID = 0
+    private static var until: Date?
+
+    static var enabled: Bool { (UserDefaults.standard.object(forKey: "keepDisplayAwake") as? Bool) ?? true }
+    static var seconds: Double {
+        clampDouble((UserDefaults.standard.object(forKey: "keepAwakeSeconds") as? NSNumber)?.doubleValue ?? 120, 10, 1800)
+    }
+
+    static func release() {
+        if assertion != 0 { IOPMAssertionRelease(assertion); assertion = 0 }
+        until = nil
+    }
+
+    /// 调用方都在服务的全局锁里，不另加锁
+    static func touch() {
+        release()
+        guard enabled else { return }
+        let span = seconds
+        let properties: [String: Any] = [
+            kIOPMAssertionTypeKey: kIOPMAssertionTypePreventUserIdleDisplaySleep,
+            kIOPMAssertionNameKey: "Xiaoyu Computer Use: operating the computer",
+            kIOPMAssertionTimeoutKey: span,
+            kIOPMAssertionTimeoutActionKey: kIOPMAssertionTimeoutActionRelease,
+        ]
+        var id: IOPMAssertionID = 0
+        if IOPMAssertionCreateWithProperties(properties as CFDictionary, &id) == kIOReturnSuccess {
+            assertion = id
+            until = Date().addingTimeInterval(span)
+        }
+    }
+
+    static func status() -> [String: Any] {
+        var info: [String: Any] = ["enabled": enabled, "keepAwakeSeconds": seconds]
+        if let until, until > Date() { info["remaining"] = until.timeIntervalSinceNow }
+        return info
+    }
+}
+
 // MARK: - 输入法
 
 /// 中文等输入法开着时，合成的按键会被当成拼码吞进候选框（键入没反应、Return 只是提交候选）。
@@ -1051,7 +1251,10 @@ enum Markdown {
 enum Clipboard {
     typealias Snapshot = [[NSPasteboard.PasteboardType: Data]]
 
-    static func paste(_ text: String, format: String) throws {
+    /// 返回"粘贴期间剪贴板有没有被别人改动"。写入与应用读取之间隔着一次按键和应用自己的处理，
+    /// 这段时间里用户复制了别的东西，贴进去的就可能是用户的内容——拦不住，但必须让模型知道。
+    @discardableResult
+    static func paste(_ text: String, format: String) throws -> Bool {
         guard ["text", "markdown", "html"].contains(format) else { throw ServiceError.invalid("format 只能是 text / markdown / html") }
         let board = NSPasteboard.general
         var saved: Snapshot = []
@@ -1072,12 +1275,21 @@ enum Clipboard {
             }
             mine = board.changeCount
         }
-        defer {
-            //  让应用把剪贴板读完再还回去；恢复时若内容已不是我们写的，说明用户复制了别的，别动
+        //  让应用把剪贴板读完再还回去；恢复时若内容已不是我们写的，说明用户复制了别的，别动
+        func settle() -> Bool {
             Thread.sleep(forTimeInterval: 0.6)
-            DispatchQueue.main.sync { if board.changeCount == mine { restore(board, saved) } }
+            var disturbed = false
+            DispatchQueue.main.sync { if board.changeCount == mine { restore(board, saved) } else { disturbed = true } }
+            return disturbed
         }
-        try Input.chord("cmd+v")
+        var early = false
+        DispatchQueue.main.sync { early = board.changeCount != mine }
+        if early {
+            //  还没按键剪贴板就不是我们写的了：这时按下去贴的一定不是要贴的内容
+            throw ServiceError(code: -32012, message: "剪贴板在按下粘贴键之前被用户或别的程序改动了，没有粘贴；剪贴板保留改动后的内容。请先 get_state 看现状，再决定要不要重试。")
+        }
+        do { try Input.chord("cmd+v") } catch { _ = settle(); throw error }
+        return settle()
     }
 
     private static func snapshot(_ board: NSPasteboard) -> Snapshot {
@@ -1604,6 +1816,8 @@ final class VirtualCursor {
 final class Service {
     private var ledgers: [pid_t: Ledger] = [:]
     private var spaces: [pid_t: Space] = [:]
+    private var seen: [pid_t: Observation] = [:]
+    private var observations = 0
     private let lock = NSLock()
 
     func handle(method: String, params: [String: Any]) throws -> Any {
@@ -1634,7 +1848,7 @@ final class Service {
                 }
             }
             return ["perType": per, "userSecondsAgo": Activity.secondsSinceUserInput() as Any, "quiet": quiet,
-                    "watch": Watch.status()]
+                    "watch": Watch.status(), "settleSeconds": Settle.cap, "awake": Awake.status()]
         case "probe_watch":
             //  诊断用：像做动作那样把键盘监听开 seconds 秒（不发任何输入），可选自己发一个打了记号的
             //  修饰键变化事件，回来报这段时间里算作"用户敲键盘"的次数与是否见到 Esc
@@ -1679,21 +1893,9 @@ final class Service {
         return app
     }
 
-    private func getState(_ params: [String: Any]) throws -> Any {
-        try Permissions.ensureAccessibility()
-        //  锁屏下系统不向无障碍暴露任何窗口，不先判会误报成"应用没有窗口"
-        try Permissions.ensureUnlocked()
-        let app = try self.app(params)
-        let wantShot = (params["screenshot"] as? Bool) ?? true
-        let window = try pickWindow(app)
-        let space = Space.of(window.frame)
-        //  已退出的应用的簿子不再留着（里面全是失效的元素引用）
-        for pid in ledgers.keys where NSRunningApplication(processIdentifier: pid) == nil {
-            ledgers[pid] = nil; spaces[pid] = nil
-        }
-        spaces[app.pid] = space
-        let ledger = ledgers[app.pid] ?? Ledger()
-        ledgers[app.pid] = ledger
+    /// 把应用的界面走一遍，元素登记进索引簿：主窗口、应用级的临时界面、菜单栏。
+    /// get_state 用它出树；动作里元素引用失效时也用它重走一遍、把同一个元素找回来。
+    private func walkTree(_ app: AppRef, window: WindowInfo, ledger: Ledger, space: Space) -> Walker {
         ledger.begin()
         var walker = Walker(ledger: ledger, space: space)
         walker.walk(window.element, depth: 0, path: "")
@@ -1708,6 +1910,7 @@ final class Service {
                     || (role == "AXWindow" && ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(subrole))
                     || (role == "AXWindow" && (axBool(sibling, kAXModalAttribute) ?? false))
                 guard floating, (axBool(sibling, kAXMinimizedAttribute) ?? false) == false else { continue }
+                if role == "AXWindow", let frame = axFrame(sibling), frame.width >= 8, frame.height >= 8 { walker.surfaces.append(frame) }
                 walker.walk(sibling, depth: 0, path: "floating[\(ordinal)]")
                 ordinal += 1
             }
@@ -1725,6 +1928,26 @@ final class Service {
             }
         }
         ledger.finish()
+        return walker
+    }
+
+    private func getState(_ params: [String: Any]) throws -> Any {
+        try Permissions.ensureAccessibility()
+        //  锁屏下系统不向无障碍暴露任何窗口，不先判会误报成"应用没有窗口"
+        try Permissions.ensureUnlocked()
+        let app = try self.app(params)
+        let wantShot = (params["screenshot"] as? Bool) ?? true
+        let window = try pickWindow(app)
+        let space = Space.of(window.frame)
+        //  已退出的应用的簿子不再留着（里面全是失效的元素引用）
+        for pid in ledgers.keys where NSRunningApplication(processIdentifier: pid) == nil {
+            ledgers[pid] = nil; spaces[pid] = nil; seen[pid] = nil
+        }
+        spaces[app.pid] = space
+        let ledger = ledgers[app.pid] ?? Ledger()
+        ledgers[app.pid] = ledger
+        let walker = walkTree(app, window: window, ledger: ledger, space: space)
+        Awake.touch()
         let focus = focusInfo(app, ledger: ledger)
         var result: [String: Any] = [
             "app": app.json(),
@@ -1736,11 +1959,29 @@ final class Service {
             "truncated": walker.truncated,
         ]
         if let focus { result["focus"] = focus }
+        //  每次观察一个号：坐标动作可以点名"依据的是哪一次观察"，不是最近一次就拒绝
+        observations += 1
+        var observation = Observation(id: observations, window: window.element, number: window.number, frame: window.frame, surfaces: [])
+        result["observation"] = observations
+        defer { seen[app.pid] = observation }
         if wantShot {
             if let number = window.number {
                 do {
-                    result["screenshot"] = ["png_base64": try captureWindow(number, space: space).base64EncodedString(),
+                    let floating = surfaceWindows(pid: app.pid, frames: walker.surfaces, excluding: number)
+                    result["screenshot"] = ["png_base64": try captureWindow(number, space: space, with: floating.map { $0.0 }).base64EncodedString(),
                                             "width": space.width, "height": space.height]
+                    //  弹出菜单、浮层、附着的面板各是独立的系统窗口，常常伸出主窗口之外：各截一张，
+                    //  报出它在同一坐标空间里的位置，模型看图报的点才对得上
+                    var overlays: [[String: Any]] = []
+                    for (id, rect) in floating {
+                        let part = Space(frame: rect, scale: space.scale)
+                        guard let png = try? captureWindow(id, space: part) else { continue }
+                        let origin = space.toUnits(rect.origin)
+                        overlays.append(["png_base64": png.base64EncodedString(), "x": Int(origin.x.rounded()), "y": Int(origin.y.rounded()),
+                                         "width": part.width, "height": part.height])
+                        observation.surfaces.append(rect)
+                    }
+                    if !overlays.isEmpty { result["overlays"] = overlays }
                 } catch let error as ServiceError where error.code == -32001 {
                     result["screenshot_error"] = error.message
                 } catch {
@@ -1794,8 +2035,17 @@ final class Service {
             throw ServiceError(code: -32014, message: String(format: "用户按 Esc 叫停了电脑操作，这个动作没有执行（接下来约 %.0f 秒内的动作都会被拒绝）。", remaining) + Watch.stopAdvice)
         }
         let background = (action["background"] as? Bool) ?? false
-        let context = ActionContext(app: app, action: action, ledger: ledgers[app.pid], space: spaces[app.pid],
-                                    live: try? pickWindow(app), background: background)
+        Awake.touch()
+        let live = try? pickWindow(app)
+        let ledger = ledgers[app.pid]
+        let space = spaces[app.pid]
+        let context = ActionContext(app: app, action: action, ledger: ledger, space: space,
+                                    live: live, background: background, seen: seen[app.pid], remarks: Remarks(),
+                                    rewalk: { [unowned self] in
+            //  只重登记元素，不换坐标参照：坐标仍按模型看过的那次观察换算
+            guard let ledger, let window = live ?? (try? pickWindow(app)) else { return }
+            _ = self.walkTree(app, window: window, ledger: ledger, space: space ?? Space.of(window.frame))
+        })
         Activity.forget()
         _ = Activity.takeInterrupted()
         _ = Input.drainReleased()
@@ -1818,9 +2068,9 @@ final class Service {
             }
             Activity.forget()
         }
-        let note: String
+        let done: String
         do {
-            note = try run(context)
+            done = try run(context)
         } catch let error as ServiceError {
             //  动作半途而废：把"松开了什么"补进文案。模型据此知道系统里没有留下按着的键，
             //  也知道这一步没做完，不该原样重发。还没开始就被拒绝的（静默期、参数错）原样抛
@@ -1838,8 +2088,11 @@ final class Service {
                 : "这个动作可能只做了一部分，请先 get_state 看现状再决定下一步。"
             throw ServiceError(code: error.code, message: "\(error.message)\(held)\(next)")
         }
-        //  给界面一点反应时间再回，调用方紧接着的 get_state 就不会拍到半成品
-        Thread.sleep(forTimeInterval: 0.25)
+        //  给界面反应时间再回，调用方紧接着的 get_state 就不会拍到半成品；还在忙就多等一会儿
+        var extras = context.remarks.notes
+        if let busy = Settle.wait(app) { extras.append(busy) }
+        Awake.touch()
+        let note = ([done] + extras).joined(separator: "。")
         //  没有中途检查点的动作（单次点击、单个按键）做完才看得到：照实告诉模型
         if Watch.escPressedDuringAction() {
             return ["ok": true, "note": note + "。注意：用户在这一步进行中按了 Esc 叫停，这一步已经做完，之后的动作会被拒绝。" + Watch.stopAdvice]
@@ -1853,6 +2106,27 @@ final class Service {
 
 // MARK: - 动作上下文与各动作
 
+/// 一次观察的身份：号、当时的窗口、截到的临时界面的屏幕框。坐标动作据此判断"模型看的还是不是这一张"。
+struct Observation {
+    let id: Int
+    let window: AXUIElement
+    let number: CGWindowID?
+    let frame: CGRect
+    var surfaces: [CGRect]
+}
+
+/// 动作过程中要顺带告诉模型的话，和已经解析过的元素（一个动作里会取好几次）
+final class Remarks {
+    var notes: [String] = []
+    var resolved: [Int: AXUIElement] = [:]
+}
+
+/// 元素引用还指着一个活的界面元素吗（应用重建了视图，旧引用就失效了）
+func axAlive(_ element: AXUIElement) -> Bool {
+    var raw: AnyObject?
+    return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &raw) != .invalidUIElement
+}
+
 /// 一次 perform 里各动作共用的东西：目标应用、参数、索引簿、坐标空间、刚读到的窗口。
 /// 参数取用、元素解析、坐标换算、可视区核对、虚拟光标提示都在这里，动作函数只写自己的事。
 struct ActionContext {
@@ -1862,6 +2136,9 @@ struct ActionContext {
     let space: Space?
     let live: WindowInfo?
     let background: Bool
+    let seen: Observation?
+    let remarks: Remarks
+    let rewalk: () -> Void
 
     // -- 参数 --
 
@@ -1881,7 +2158,31 @@ struct ActionContext {
             throw ServiceError.invalid("缺少 element（元素索引）")
         }
         guard let ledger else { throw ServiceError.stale(index) }
-        return try ledger.element(index)
+        if let known = remarks.resolved[index] { return known }
+        if let element = try? ledger.element(index), axAlive(element) {
+            remarks.resolved[index] = element
+            return element
+        }
+        //  号还认识，但引用失效了或不在最近一次遍历里：界面多半只是重排或重建了。重走一遍树再找，
+        //  找得到唯一的一个就接着做，省掉模型"报错 → 重新观察 → 重发"的一轮；找到好几个不猜。
+        guard ledger.knows(index) else { throw ServiceError.stale(index) }
+        rewalk()
+        if let element = try? ledger.element(index), axAlive(element) {
+            remarks.resolved[index] = element
+            remarks.notes.append("元素 [\(index)] 的引用已经失效，重新读了一遍界面，在原位置找到了它")
+            return element
+        }
+        let candidates = ledger.sameShape(as: index)
+        if candidates.count == 1, let element = try? ledger.element(candidates[0]), axAlive(element) {
+            remarks.resolved[index] = element
+            remarks.notes.append("元素 [\(index)] 已不在原位置，重新读了一遍界面，按所在层级、角色与标识找到了唯一匹配，它现在的索引是 [\(candidates[0])]")
+            return element
+        }
+        if candidates.count > 1 {
+            let listed = candidates.prefix(6).map { "[\($0)]" }.joined(separator: "、")
+            throw ServiceError(code: -32004, message: "元素 [\(index)] 已不在原位置；重新读了一遍界面，同一层级里角色与标识相同的元素有 \(candidates.count) 个（\(listed)），无法确定是哪一个，没有执行。先 get_state 再用新索引。")
+        }
+        throw ServiceError.stale(index)
     }
 
     /// 送文字之前：目标（点名的元素，否则应用的焦点元素）是密码框就拒绝。读得到焦点且不是密码框
@@ -1913,6 +2214,16 @@ struct ActionContext {
         guard let x = number(xKey), let y = number(yKey) else { throw ServiceError.invalid("缺少坐标 \(xKey)/\(yKey)") }
         guard x.isFinite, y.isFinite, abs(x) < 1e6, abs(y) < 1e6 else { throw ServiceError.invalid("坐标不是有效数值：\(x), \(y)") }
         guard let space else { throw ServiceError.invalid("还没对这个应用 get_state，坐标没有参照；先 get_state") }
+        if let seen {
+            //  模型点名了依据哪一次观察：不是最近一次，说明它在照旧画面报坐标
+            if let raw = action["observation"], let named = (raw as? NSNumber)?.intValue ?? Int("\(raw)"), named != seen.id {
+                throw ServiceError.invalid("坐标依据的是第 \(named) 次观察，而这个应用最近一次观察是第 \(seen.id) 次；旧画面上的坐标不可信，没有执行。请按最近一次观察重新定位。")
+            }
+            //  前台窗口换了一个（开了另一个文档、弹了对话框）：尺寸碰巧一样时下面的核对拦不住
+            if let live, !CFEqual(live.element, seen.window), !(live.number != nil && live.number == seen.number) {
+                throw ServiceError.invalid("应用的前台窗口已经不是上次观察时的那个（现在是「\(clip(live.title, 60))」），坐标不可信，没有执行；先 get_state")
+            }
+        }
         var frame = space.frame
         if let live {
             if abs(live.frame.width - frame.width) > 2 || abs(live.frame.height - frame.height) > 2 {
@@ -1921,10 +2232,14 @@ struct ActionContext {
             frame = live.frame
         }
         let current = Space(frame: frame, scale: space.scale)
+        let screen = current.toScreen(CGPoint(x: x, y: y))
+        //  落在上次观察截到的临时界面（弹出菜单、浮层）里的点也算数：它们常常伸出主窗口之外
+        let shift = CGPoint(x: frame.minX - space.frame.minX, y: frame.minY - space.frame.minY)
+        if let seen, seen.surfaces.contains(where: { $0.offsetBy(dx: shift.x, dy: shift.y).contains(screen) }) { return screen }
         guard x >= 0, y >= 0, x <= Double(current.width), y <= Double(current.height) else {
             throw ServiceError.invalid("坐标 (\(Int(x)), \(Int(y))) 超出窗口范围 \(current.width)×\(current.height)，没有执行")
         }
-        return current.toScreen(CGPoint(x: x, y: y))
+        return screen
     }
 
     /// 元素中心（屏幕点）。元素可能被滚出可视区或在窗口之外，那个点上显示的是别的东西：
@@ -2085,7 +2400,9 @@ enum Actions {
         let format = (c.string("format") ?? "text").lowercased()
         try c.refuseSecureField(c.hasElement ? try c.element() : nil)
         if c.hasElement { try c.clickInto(try c.element()) } else { try Input.requireActive(c.app, pointer: false) }
-        try Clipboard.paste(text, format: format)
+        if try Clipboard.paste(text, format: format) {
+            return "已按下粘贴键（\(format)）。注意：粘贴期间剪贴板被用户或别的程序改动过，贴进去的可能不是你给的内容，请先核对界面；剪贴板保留了改动后的内容，没有恢复成粘贴前的样子"
+        }
         return "已经剪贴板粘贴（\(format)），原剪贴板内容已恢复"
     }
 
