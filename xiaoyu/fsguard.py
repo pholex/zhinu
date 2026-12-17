@@ -133,7 +133,8 @@ def append_line(path: Path, line: str) -> None:
                 handle.seek(-1, os.SEEK_END)
                 if handle.read(1) not in (b"\n", b"\r"):
                     lead = "\n"
-    with path.open("a", encoding="utf-8") as handle:
+    #  newline=""：不让 Windows 把 \n 翻成 \r\n，各平台写出同样的字节
+    with path.open("a", encoding="utf-8", newline="") as handle:
         handle.write(f"{lead}{line}\n")
 
 
