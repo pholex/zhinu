@@ -83,6 +83,10 @@ menuBar
 - 坐标统一是"窗口坐标单位"：窗口左上角为原点，截图像素与之一一对应（大窗口按比例
   缩小，截图跟着缩），模型看图报的点直接可用。
 - 每个动作执行后自动带回最新状态，省一次往返，也逼着模型基于新树决定下一步。
+- 树后面单独跟一行「键盘焦点」（元素索引、角色、标题），有选区时再跟一行「选中的文本」
+  （最多 2000 字，另给总字数）。树里虽然有 `(focused)` 标记，但按变化回传时没变的行不
+  出现，模型常常不知道焦点还在不在原处、接下来的键入会落在哪儿；所以每次都说一遍。
+  焦点在密码框上时只说"是密码框"，不带值与选区。
 
 ## 动作如何落地
 
@@ -154,6 +158,26 @@ menuBar
 物理敲键盘察觉不到（会和合成的字符交错进当前应用）；只有事件监听（需「输入监控」
 权限）能看见，刻意不装。鼠标被挪动仍能察觉并中止。
 
+## 只该由用户本人操作的地方
+
+有三类界面小羽让给用户，返回 -32013，文案里说明原因并要求模型不要换别的办法绕过去：
+
+| 类别 | 判定 | 拦什么 | 能不能关 |
+|---|---|---|---|
+| 系统的认证 / 授权 / 隐私许可对话框 | 按 bundle id（登录窗口、口令与触控 ID 授权、应用首次打开确认、隐私许可弹窗、通行密钥） | 读取与全部动作 | 不能：替用户点「允许」等于绕过他的同意 |
+| 密码库 | 系统自带的「密码」「钥匙串访问」按 bundle id，常见第三方密码库按厂商前缀 | 读取与全部动作（读它的界面就是把秘密交给模型） | `allowPasswordManagers -bool true` |
+| 密码框 | 目标元素（没点名就取应用的焦点元素）的角色是安全文本框 | `type`、`paste`、`set_value`；`key` 不拦，Tab / Escape 还要能把焦点挪开 | `allowSecureFields -bool true` |
+
+- 开关与追加清单都在 `app.xiaoyu.computer-use` 域：
+  `defaults write app.xiaoyu.computer-use protectedApps -array com.example.bank` 把自己的
+  应用加进受保护清单（读取与动作都拦）。
+- 没在运行的受保护应用不会先被拉起来再拒绝：启动前按 .app 的 bundle id 判一次。
+- 密码框只看目标应用自己的焦点元素。系统的「安全输入」状态是全局的，别的应用（比如开了
+  安全键盘输入的终端）占着时不连累这里；只有读不到焦点元素、目标又在前台且系统处于
+  安全输入状态时，才按最坏情况拒绝。
+- 已知限制：第三方密码库清单是按厂商前缀列的，列不全，漏掉的用 `protectedApps` 补；
+  网页里的密码库（浏览器扩展、网页版）和自绘的密码框（不报安全文本框角色）认不出来。
+
 ## 不抢前台：做到哪一步
 
 系统给"不切前台地给某个进程送事件"留了公开 API（按 pid 投递事件），实测边界：
@@ -219,7 +243,7 @@ unix socket（默认 `~/Library/Application Support/xiaoyu/computer-use/ipc.sock
 | `probe_activity` | — | 诊断：各类输入事件距今秒数与据此判断的"用户最近一次输入" |
 | `probe_input` | `x`, `y`（可省） | 诊断：把鼠标挪到该屏幕坐标再读回，返回 `before` / `after` / `wanted`，用来判断合成事件是否生效 |
 | `list_apps` | — | 运行中的普通应用 `{id,name,pid,active}` |
-| `get_state` | `app`, `screenshot` | `app`、`window`、`space{width,height,scale}`、`tree`、`elements`、`truncated`、`screenshot{png_base64,width,height}` 或 `screenshot_error` |
+| `get_state` | `app`, `screenshot` | `app`、`window`、`space{width,height,scale}`、`tree`、`elements`、`truncated`、`focus{index?,role,label?,secure,selected_text?,selected_length?}`（应用没有焦点元素时省略）、`screenshot{png_base64,width,height}` 或 `screenshot_error` |
 | `perform` | `app`, `action{kind,…}` | `{ok, note}` |
 
 `action.background: true`（可选，尽力而为的后台投递，见上节）。`action.kind`：`activate`（只切前台）、`click`（element 或 x/y；button、count 1–3、modifiers）、`double_click`、`type`
@@ -232,7 +256,8 @@ pages 0.1–20）、`drag`（from_x/from_y/to_x/to_y）、`set_value`（element�
 
 错误码：-32001 未授权、-32002 找不到应用、-32003 应用名有歧义、-32004 元素索引过期、
 -32005 没有窗口、-32006 不支持、-32007 屏幕已锁定、-32011 切不到前台（拒绝合成输入，
-避免按键落进别的窗口）、-32012 用户正在操作（静默期内拒绝，或多步动作中途中止；文案写明还要等多久、松开了什么）；
+避免按键落进别的窗口）、-32012 用户正在操作（静默期内拒绝，或多步动作中途中止；文案写明还要等多久、松开了什么）、
+-32013 只该由用户本人操作（系统认证界面、密码库、密码框）；
 文案直接可转给模型。
 
 ## 边界与刻意不做

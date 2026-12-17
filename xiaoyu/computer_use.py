@@ -324,6 +324,26 @@ def _drop_moves(removed: list[str], added: list[str]) -> tuple[list[str], list[s
 # ---------- 工具 ----------
 
 
+def _focus_lines(focus: Any) -> list[str]:
+    """键盘输入会落在哪儿、用户选中了什么。树按 diff 回传时没变的行不出现，所以每次单独说一遍。"""
+    if not isinstance(focus, dict):
+        return []
+    where = f"[{focus['index']}] " if isinstance(focus.get("index"), int) else ""
+    label = f"「{focus['label']}」" if focus.get("label") else ""
+    line = f"键盘焦点：{where}{focus.get('role') or '未知元素'}{label}"
+    if not where:
+        line += "（不在上面的树里）"
+    if focus.get("secure"):
+        return [line + "——这是密码框，键入 / 粘贴 / 设值会被拒绝，请让用户自己输入。"]
+    lines = [line]
+    selected = focus.get("selected_text")
+    if isinstance(selected, str) and selected:
+        length = focus.get("selected_length")
+        size = f"{length} 字" if isinstance(length, int) else f"{len(selected)} 字"
+        lines.append(f"选中的文本（{size}）：{selected}")
+    return lines
+
+
 def make_computer_use_tool(config: Config, toolbox, sink: UISink | None = None,
                            client: Client | None = None) -> Tool:
     """造一个 computer_use 工具挂到主 agent 上。toolbox 用来交截图（push_media）。"""
@@ -355,6 +375,7 @@ def make_computer_use_tool(config: Config, toolbox, sink: UISink | None = None,
             lines.append("（树太大，只列出了前面部分；可用 scroll / 点进子视图后再 state）")
         lines.append("无障碍树（[n] 是元素索引，@x,y 是中心坐标，actions: 列出可用的次级动作）：")
         lines.append(body)
+        lines.extend(_focus_lines(result.get("focus")))
         shot = result.get("screenshot")
         if isinstance(shot, dict) and shot.get("png_base64"):
             try:

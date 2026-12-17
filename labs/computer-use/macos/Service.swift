@@ -63,6 +63,61 @@ struct ServiceError: Error {
     static func invalid(_ what: String) -> ServiceError {
         ServiceError(code: -32602, message: what)
     }
+    static func protected(_ what: String) -> ServiceError {
+        ServiceError(code: -32013, message: what)
+    }
+}
+
+// MARK: - 让位给用户的地方
+
+/// 有些界面只该由用户本人操作：系统的认证与授权对话框（替用户点「允许」等于绕过他的同意），
+/// 密码库（读它的界面就是把里面的秘密交给模型），密码框（往里送内容等于经手口令）。
+/// 第一类没有开关；后两类默认拦，确有需要可以关：
+/// `defaults write app.xiaoyu.computer-use allowPasswordManagers -bool true`
+/// `defaults write app.xiaoyu.computer-use allowSecureFields -bool true`
+enum Protected {
+    //  系统自己的认证、授权、隐私许可界面
+    static let system: Set<String> = [
+        "com.apple.securityagent", "com.apple.loginwindow", "com.apple.localauthentication.uiagent",
+        "com.apple.coreservices.uiagent", "com.apple.usernotificationcenter",
+        "com.apple.accessibility.universalaccessauthwarn",
+        "com.apple.authenticationservicescore.authenticationservicesagent",
+    ]
+    //  密码库：系统自带的两个按全名，第三方按厂商前缀（同一家有多个版本与辅助进程）
+    static let vaults: Set<String> = ["com.apple.passwords", "com.apple.keychainaccess"]
+    static let vaultPrefixes = ["com.1password.", "com.agilebits.onepassword", "com.bitwarden.", "org.keepassxc.",
+                                "com.lastpass.", "com.dashlane."]
+
+    private static func flag(_ key: String) -> Bool { (UserDefaults.standard.object(forKey: key) as? Bool) ?? false }
+    static var allowsVaults: Bool { flag("allowPasswordManagers") }
+    static var allowsSecureFields: Bool { flag("allowSecureFields") }
+    //  用户自己追加的受保护应用（bundle id）：`defaults write … protectedApps -array com.example.bank`
+    static var extra: Set<String> {
+        Set((UserDefaults.standard.stringArray(forKey: "protectedApps") ?? []).map { $0.lowercased() })
+    }
+
+    static func check(_ app: AppRef) throws { try check(id: app.id, name: app.name) }
+
+    static func check(id rawID: String, name: String) throws {
+        let id = rawID.lowercased()
+        if system.contains(id) {
+            throw ServiceError.protected("「\(name)」是系统的认证 / 授权界面，只能由用户本人操作，小羽不读也不点。请告诉用户屏幕上有一个需要他亲自处理的系统对话框，等他处理完再继续。")
+        }
+        if extra.contains(id) {
+            throw ServiceError.protected("「\(name)」被用户列为受保护的应用（protectedApps），小羽不读也不操作它。请让用户自己完成这一步。")
+        }
+        if !allowsVaults, vaults.contains(id) || vaultPrefixes.contains(where: id.hasPrefix) {
+            throw ServiceError.protected("「\(name)」是密码库，读它的界面等于把里面的秘密交给模型，小羽默认不读也不操作。请让用户自己取出需要的内容；不要改用截图、剪贴板或别的工具绕过去。")
+        }
+    }
+
+    static func isSecureField(_ element: AXUIElement) -> Bool {
+        axString(element, kAXRoleAttribute) == "AXSecureTextField" || axString(element, kAXSubroleAttribute) == "AXSecureTextField"
+    }
+
+    static func secureFieldRefusal(_ app: AppRef) -> ServiceError {
+        ServiceError.protected("「\(app.name)」的输入焦点在密码框上，小羽不往密码框里送内容（键入、粘贴、设值都不做）。请让用户自己输入，输入完再继续；不要改用别的办法把口令填进去。")
+    }
 }
 
 // MARK: - 权限
@@ -125,6 +180,10 @@ enum Apps {
         if byName.count > 1 { throw ServiceError.ambiguous(q, byName.map { "\($0.name)（\($0.id)）" }) }
         //  没在跑：找得到 .app 就后台启动，启动是「让它有个窗口可读」的前置，不算动作
         guard let url = locate(q) else { throw ServiceError.appNotFound(q) }
+        //  受保护的应用不该先被拉起来再拒绝
+        if let id = Bundle(url: url)?.bundleIdentifier {
+            try Protected.check(id: id, name: url.deletingPathExtension().lastPathComponent)
+        }
         return try launch(url)
     }
 
@@ -296,6 +355,10 @@ final class Ledger {
     func element(_ index: Int) throws -> AXUIElement {
         guard let element = elements[index] else { throw ServiceError.stale(index) }
         return element
+    }
+    /// 反查：这个元素在最近一次遍历里拿的是几号（不在树里返回 nil）
+    func index(of element: AXUIElement) -> Int? {
+        elements.first { CFEqual($0.value, element) }?.key
     }
 }
 
@@ -1439,7 +1502,9 @@ final class Service {
 
     private func app(_ params: [String: Any]) throws -> AppRef {
         guard let query = params["app"] as? String else { throw ServiceError.invalid("缺少 app") }
-        return try Apps.resolve(query)
+        let app = try Apps.resolve(query)
+        try Protected.check(app)
+        return app
     }
 
     private func getState(_ params: [String: Any]) throws -> Any {
@@ -1488,6 +1553,7 @@ final class Service {
             }
         }
         ledger.finish()
+        let focus = focusInfo(app, ledger: ledger)
         var result: [String: Any] = [
             "app": app.json(),
             "window": ["title": window.title, "x": Int(window.frame.minX), "y": Int(window.frame.minY),
@@ -1497,6 +1563,7 @@ final class Service {
             "elements": ledger.elements.count,
             "truncated": walker.truncated,
         ]
+        if let focus { result["focus"] = focus }
         if wantShot {
             if let number = window.number {
                 do {
@@ -1512,6 +1579,25 @@ final class Service {
             }
         }
         return result
+    }
+
+    /// 键盘输入会落在哪儿、用户选中了什么：树里虽然有 (focused) 标记，但按 diff 回传时没变的行不出现，
+    /// 模型常常不知道焦点还在不在原处。单独给一份，每次都带。密码框只报"是密码框"，不带值与选区。
+    private func focusInfo(_ app: AppRef, ledger: Ledger) -> [String: Any]? {
+        let root = AXUIElementCreateApplication(app.pid)
+        guard let focus = axElement(attribute(root, kAXFocusedUIElementAttribute)) else { return nil }
+        let role = axString(focus, kAXRoleAttribute) ?? "AXUnknown"
+        let secure = Protected.isSecureField(focus)
+        var info: [String: Any] = ["role": lowerFirst(role.hasPrefix("AX") ? String(role.dropFirst(2)) : role), "secure": secure]
+        if let n = ledger.index(of: focus) { info["index"] = n }
+        if let label = axString(focus, kAXTitleAttribute) ?? axString(focus, kAXDescriptionAttribute), !label.isEmpty {
+            info["label"] = clip(label, 120)
+        }
+        if !secure, let selected = axString(focus, kAXSelectedTextAttribute), !selected.isEmpty {
+            info["selected_text"] = clip(selected, 2000)
+            info["selected_length"] = selected.count
+        }
+        return info
     }
 
     //  每种动作一个函数；共享的解析与核对在 ActionContext 里。新加动作：Actions 里写函数、表里登记一行。
@@ -1609,6 +1695,19 @@ struct ActionContext {
         }
         guard let ledger else { throw ServiceError.stale(index) }
         return try ledger.element(index)
+    }
+
+    /// 送文字之前：目标（点名的元素，否则应用的焦点元素）是密码框就拒绝。读得到焦点且不是密码框
+    /// 就放行——系统的"安全输入"状态是全局的，别的应用（比如开了安全键盘输入的终端）占着时
+    /// 不该连累这里；只有读不到焦点、目标又正在前台且系统处于安全输入状态时，才按最坏情况拒绝。
+    func refuseSecureField(_ element: AXUIElement? = nil) throws {
+        if Protected.allowsSecureFields { return }
+        let target = element ?? axElement(attribute(AXUIElementCreateApplication(app.pid), kAXFocusedUIElementAttribute))
+        if let target {
+            if Protected.isSecureField(target) { throw Protected.secureFieldRefusal(app) }
+            return
+        }
+        if app.app.isActive, IsSecureEventInputEnabled() { throw Protected.secureFieldRefusal(app) }
     }
 
     /// 给了 element 就用它，否则取应用当前的焦点元素
@@ -1727,6 +1826,7 @@ enum Actions {
 
     static func type(_ c: ActionContext) throws -> String {
         let text = try c.requireString("text")
+        try c.refuseSecureField(c.hasElement ? try c.element() : nil)
         if c.hasElement {
             let el = try c.element()
             c.flashCursor(at: el)
@@ -1796,6 +1896,7 @@ enum Actions {
     static func paste(_ c: ActionContext) throws -> String {
         let text = try c.requireString("text")
         let format = (c.string("format") ?? "text").lowercased()
+        try c.refuseSecureField(c.hasElement ? try c.element() : nil)
         if c.hasElement { try c.clickInto(try c.element()) } else { try Input.requireActive(c.app, pointer: false) }
         try Clipboard.paste(text, format: format)
         return "已经剪贴板粘贴（\(format)），原剪贴板内容已恢复"
@@ -1850,6 +1951,7 @@ enum Actions {
 
     static func setValue(_ c: ActionContext) throws -> String {
         let el = try c.element()
+        try c.refuseSecureField(el)
         c.flashCursor(at: el)
         let value = try c.requireString("value")
         guard axSettable(el, kAXValueAttribute) else { throw ServiceError.unsupported("元素的值不可直接设置；改用 click 聚焦后 type，或 key cmd+a 再 type") }
