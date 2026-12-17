@@ -115,8 +115,11 @@ enum Protected {
         axString(element, kAXRoleAttribute) == "AXSecureTextField" || axString(element, kAXSubroleAttribute) == "AXSecureTextField"
     }
 
-    static func secureFieldRefusal(_ app: AppRef) -> ServiceError {
-        ServiceError.protected("「\(app.name)」的输入焦点在密码框上，小羽不往密码框里送内容（键入、粘贴、设值都不做）。请让用户自己输入，输入完再继续；不要改用别的办法把口令填进去。")
+    /// `named` = 模型点名了这个元素；否则是按应用当前的输入焦点判的。两种情况说法不同，
+    /// 模型才知道该避开的是哪一个框。
+    static func secureFieldRefusal(_ app: AppRef, named: Bool) -> ServiceError {
+        let what = named ? "你点名的元素是「\(app.name)」里的密码框" : "「\(app.name)」的输入焦点在密码框上"
+        return ServiceError.protected("\(what)，小羽不往密码框里送内容（键入、粘贴、设值都不做）。请让用户自己输入，输入完再继续；不要改用别的办法把口令填进去。")
     }
 }
 
@@ -1888,10 +1891,10 @@ struct ActionContext {
         if Protected.allowsSecureFields { return }
         let target = element ?? axElement(attribute(AXUIElementCreateApplication(app.pid), kAXFocusedUIElementAttribute))
         if let target {
-            if Protected.isSecureField(target) { throw Protected.secureFieldRefusal(app) }
+            if Protected.isSecureField(target) { throw Protected.secureFieldRefusal(app, named: element != nil) }
             return
         }
-        if app.app.isActive, IsSecureEventInputEnabled() { throw Protected.secureFieldRefusal(app) }
+        if app.app.isActive, IsSecureEventInputEnabled() { throw Protected.secureFieldRefusal(app, named: false) }
     }
 
     /// 给了 element 就用它，否则取应用当前的焦点元素
