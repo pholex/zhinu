@@ -515,8 +515,9 @@ enum Activity {
     /// 用户介入后的静默期按"手在哪儿"分三类：只是碰了一下指针，手很快就离开；点过、滚过、
     /// 拖过说明手正握着鼠标在干活；敲过键盘则多半还在打字，词与词之间停一两秒很平常。
     /// 所以指针最短、点击居中、键盘最长。拦什么也不一样：用户只是挪了挪鼠标，拦的是要动
-    /// 系统光标的动作（点击、滚动、拖拽），纯键盘动作不和他抢光标，照常放行；点过或敲过，
-    /// 则所有合成输入都等——哪一种都要把目标应用切到前台，会把用户正在进行的操作带偏。
+    /// 系统光标的动作（点击、滚动、拖拽），以及要先把目标应用切到前台的动作——前台一换，
+    /// 用户接下来那一下点击就落在被换掉的窗口上。只有目标应用已经在前台时的纯键盘动作放行：
+    /// 它既不抢光标也不换前台。点过或敲过，则所有合成输入都等。
     /// 各自可配（秒，0 = 这一类不拦，上限 60）：
     /// `defaults write app.xiaoyu.computer-use quietAfterKey -float 5`
     enum Source: CaseIterable {
@@ -611,11 +612,14 @@ enum Activity {
 
     /// 合成输入前：用户刚介入过、静默期还没过就拒绝。不在这里睡到时间到——服务是单把全局锁，
     /// 睡着会让别的连接一起等；立刻回错误，把还要等多久告诉调用方。
-    static func assertUserIdle(pointer: Bool = true) throws {
+    /// `switchingTo` 非 nil = 这是个纯键盘动作，只因为目标应用不在前台才被指针活动拦住；
+    /// 文案里把这个原因说出来，模型才知道不是键盘和鼠标在抢。
+    static func assertUserIdle(pointer: Bool = true, switchingTo: String? = nil) throws {
         guard let hit = pendingQuiet(pointer: pointer) else { return }
         VirtualCursor.shared.hide()
+        let why = switchingTo.flatMap { hit.source == .pointer ? "「\($0)」不在前台，把它切过去会打断用户正在进行的操作；" : nil } ?? ""
         throw ServiceError(code: -32012, message: String(
-            format: "用户正在操作电脑（%.1f 秒前%@），这类活动之后要静默 %.1f 秒才恢复合成输入，还需等约 %.1f 秒。这个动作没有执行，没有按下任何键或鼠标键。请停下来问用户是否继续，或等用户停手后先 get_state 看现状再重试。",
+            format: "用户正在操作电脑（%.1f 秒前%@），\(why)这类活动之后要静默 %.1f 秒才恢复合成输入，还需等约 %.1f 秒。这个动作没有执行，没有按下任何键或鼠标键。请停下来问用户是否继续，或等用户停手后先 get_state 看现状再重试。",
             hit.since, hit.source.what, hit.source.quiet, hit.remaining))
     }
 
@@ -921,10 +925,12 @@ enum Input {
     }
 
     /// 合成输入前必须确认目标真在前台：否则按键会落进用户正在用的别的窗口
-    /// `pointer: false` 给不动系统光标的纯键盘动作用：用户只是挪了鼠标时不拦它
+    /// `pointer: false` 给不动系统光标的纯键盘动作用：用户只是挪了鼠标、且目标应用已经在
+    /// 前台时不拦它。目标应用不在前台就照拦——下面那次切前台会把用户的下一次点击带到别处。
     static func requireActive(_ app: AppRef, pointer: Bool = true) throws {
         if backgroundPid != nil { return }
-        try Activity.assertUserIdle(pointer: pointer)
+        let switching = !app.app.isActive
+        try Activity.assertUserIdle(pointer: pointer || switching, switchingTo: !pointer && switching ? app.name : nil)
         //  刚被我们拉起的应用还没启动完就激活，激活会被吞掉；最多等 5 秒
         let launched = Date().addingTimeInterval(5)
         while !app.app.isFinishedLaunching && Date() < launched { Thread.sleep(forTimeInterval: 0.1) }
@@ -1402,7 +1408,7 @@ final class Service {
             }
             var quiet: [String: Any] = [:]
             for source in Activity.Source.allCases { quiet[source.defaultsKey] = source.quiet }
-            //  两种动作各看一遍：动系统光标的（点击、滚动、拖拽）与纯键盘的
+            //  两种动作各看一遍：动系统光标或要切前台的，与目标应用已在前台时的纯键盘动作
             for (name, pointer) in [("pending", true), ("pendingKeyboardOnly", false)] {
                 if let hit = Activity.pendingQuiet(pointer: pointer) {
                     quiet[name] = ["after": hit.source.defaultsKey, "secondsAgo": hit.since, "remaining": hit.remaining]
