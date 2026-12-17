@@ -12,8 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class ClosedStdoutTest(unittest.TestCase):
-    def run_with_closed_stdout(self, *args: str) -> tuple[int, str]:
-        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    def run_with_closed_stdout(self, *args: str, unbuffered: bool = False) -> tuple[int, str]:
+        #  缓冲与否决定写失败在哪一步冒出来，不能跟着外面的环境走（CI 设了无缓冲）
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        env["PYTHONPATH"] = str(ROOT)
+        if unbuffered:
+            env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             [sys.executable, "-P", "-m", "xiaoyu", *args],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
@@ -29,6 +33,16 @@ class ClosedStdoutTest(unittest.TestCase):
         for args in (("--help",), ("--version",)):
             code, err = self.run_with_closed_stdout(*args)
             self.assertEqual(code, 141, (args, err))
+            self.assertNotIn("BrokenPipeError", err, args)
+            self.assertNotIn("Traceback", err, args)
+
+    @unittest.skipIf(os.name == "nt", "Windows 上关掉读端的表现不同")
+    def test_unbuffered_output_also_exits_quietly(self) -> None:
+        #  无缓冲时写失败当场发生在 argparse 里，被它自己咽掉，于是照常以 0 退出；
+        #  哪种退出码都行，要守的是不留回溯
+        for args in (("--help",), ("--version",)):
+            code, err = self.run_with_closed_stdout(*args, unbuffered=True)
+            self.assertIn(code, (0, 141), (args, err))
             self.assertNotIn("BrokenPipeError", err, args)
             self.assertNotIn("Traceback", err, args)
 
