@@ -36,9 +36,12 @@ class ClosedStdoutTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows 上关掉读端的表现不同")
     def test_help_and_version_exit_quietly(self) -> None:
-        for args in (("--help",), ("--version",)):
+        #  --version 很短，必然留在缓冲里、由入口收尾时冲出去，退出码确定是 141。
+        #  --help 比 3.12 的输出缓冲（8192 字节）长：写到一半就冲、失败被 argparse
+        #  自己咽掉，于是以 0 退出；缓冲更大的版本上才是 141。两种都算安静退出
+        for args, codes in ((("--help",), (0, 141)), (("--version",), (141,))):
             code, err = self.run_with_closed_stdout(*args)
-            self.assertEqual(code, 141, (args, err))
+            self.assertIn(code, codes, (args, err))
             self.assertNotIn("BrokenPipeError", err, args)
             self.assertNotIn("Traceback", err, args)
 
