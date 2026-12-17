@@ -18,12 +18,18 @@ class ClosedStdoutTest(unittest.TestCase):
         env["PYTHONPATH"] = str(ROOT)
         if unbuffered:
             env["PYTHONUNBUFFERED"] = "1"
-        proc = subprocess.Popen(
-            [sys.executable, "-P", "-m", "xiaoyu", *args],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-        )
-        assert proc.stdout is not None and proc.stderr is not None
-        proc.stdout.close()
+        #  读端在子进程启动之前就关掉：启动后再关是在和子进程赛跑，这边慢一拍
+        #  （CI 机器忙的时候）它就已经把内容写进管道缓冲、照常以 0 退出了
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-P", "-m", "xiaoyu", *args],
+                stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE, env=env,
+            )
+        finally:
+            os.close(writer)
+        assert proc.stderr is not None
         err = proc.stderr.read().decode("utf-8", errors="replace")
         proc.stderr.close()
         return proc.wait(timeout=60), err
