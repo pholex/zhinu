@@ -568,7 +568,8 @@ func captureWindow(_ number: CGWindowID, space: Space) throws -> Data {
 /// 用户随时可能在动自己的鼠标键盘。合成输入前先看最近有没有"不是我们发的"输入事件；
 /// 多步动作（键入分块、拖拽分步）之间再看光标有没有被挪开。靠两件事区分人与我们：
 /// 我们投递的每个事件都记时刻，落在这些时刻附近的系统输入算我们的；我们把光标放在哪
-/// 也记着，光标跑了就是人动的。不装事件监听（那要额外的输入监控权限），只读系统计时。
+/// 也记着，光标跑了就是人动的。鼠标这一侧只读系统计时；键盘另有一路监听（见 Watch），
+/// 因为我们自己键入时系统计时被合成的按键盖住，看不出用户也在敲。
 enum Activity {
     static let cursorTolerance: CGFloat = 4
     private static let lock = NSLock()
@@ -647,6 +648,8 @@ enum Activity {
             if isOurs(now.addingTimeInterval(-since)) { continue }
             best = min(best ?? since, since)
         }
+        //  我们自己键入时系统计时被合成的按键盖住；监听那一路按记号分得清，以它为准补上
+        if source == .key, let since = Watch.secondsSinceUserKey(now: now) { best = min(best ?? since, since) }
         if source == .click {
             lock.lock(); let at = interruptedAt; lock.unlock()
             if let at { let since = now.timeIntervalSince(at); if since >= 0, since <= 90 { best = min(best ?? since, since) } }
@@ -711,13 +714,161 @@ enum Activity {
     /// 光标还在我们放的位置吗（只问不抛，收尾时决定要不要把光标还回去）
     static func cursorUntouched() -> Bool { !cursorDisplaced() }
 
+    /// 多步动作中途：用户按了 Esc（叫停，-32014），或也在敲键盘（会和合成的输入搅在一起，-32012）。
+    /// Esc 对后台投递同样有效；"也在敲键盘"只管前台动作——后台投递不经系统事件流，互不相干。
+    static func assertNoKeyboardSignal(progress: @autoclosure () -> String) throws {
+        if Watch.escPressedDuringAction() {
+            lock.lock(); expected = nil; interruptPending = true; lock.unlock()
+            VirtualCursor.shared.hide()
+            throw ServiceError(code: -32014, message: "用户按 Esc 叫停了电脑操作，已中止：\(progress())，剩余步骤没有执行。")
+        }
+        if Input.backgroundPid == nil, Watch.userTypedDuringAction() {
+            lock.lock(); expected = nil; interruptPending = true; lock.unlock()
+            VirtualCursor.shared.hide()
+            throw ServiceError(code: -32012, message: "用户在动作进行中敲了键盘，已中止：\(progress())，剩余步骤没有执行。用户敲的键可能已经和合成的输入混在一起。")
+        }
+    }
+
     /// 多步动作中途：光标不在我们放的位置 = 用户把它挪走了。`progress` 说清做到了哪一步；
     /// 松开了哪些键由 `Service.perform` 在收尾时补进同一条文案。
     static func assertCursorUntouched(progress: @autoclosure () -> String) throws {
+        try assertNoKeyboardSignal(progress: progress())
         guard cursorDisplaced() else { return }
         lock.lock(); expected = nil; interruptedAt = Date(); interruptPending = true; lock.unlock()
         VirtualCursor.shared.hide()
         throw ServiceError(code: -32012, message: "用户在动作进行中移动了鼠标，已中止：\(progress())，剩余步骤没有执行。")
+    }
+}
+
+// MARK: - 键盘监听
+
+/// 只在小羽操作电脑的那段时间里听键盘，只听不拦，只看三样：这个事件是不是我们自己发的
+/// （我们发的每个事件都打了记号）、是不是 Esc、发生在什么时刻。不看也不记用户敲了什么。
+/// 用途两个：键入过程中用户也在敲键盘时立刻停手（系统计时此刻被我们自己的按键盖住，
+/// 看不出来）；用户按 Esc 就叫停。监听只需要本来就有的辅助功能授权。
+/// 动作开始时打开，最后一个动作结束后再留 `escArmSeconds`（模型在两步之间思考时用户
+/// 也要能叫停），然后关掉；其余时间不听。
+/// 关掉整个监听：`defaults write app.xiaoyu.computer-use watchKeyboard -bool false`
+/// 只关 Esc 叫停：`defaults write app.xiaoyu.computer-use escStop -bool false`
+enum Watch {
+    //  "XYUC"：写进我们发的每个事件的来源附注里
+    static let tag: Int64 = 0x5859_5543
+    private static let lock = NSLock()
+    private static var tap: CFMachPort?
+    private static var tapFailed = false
+    private static var inAction = false
+    private static var armedUntil = Date.distantPast
+    private static var userKeyAt: Date?
+    private static var keysDuringAction = 0
+    private static var escAt: Date?
+    private static var escDuringAction = false
+
+    private static func flag(_ key: String, _ fallback: Bool) -> Bool { (UserDefaults.standard.object(forKey: key) as? Bool) ?? fallback }
+    private static func seconds(_ key: String, _ fallback: Double) -> Double {
+        guard let n = UserDefaults.standard.object(forKey: key) as? NSNumber, n.doubleValue.isFinite else { return fallback }
+        return min(max(n.doubleValue, 0), 600)
+    }
+    static var enabled: Bool { flag("watchKeyboard", true) }
+    static var escEnabled: Bool { flag("escStop", true) }
+    static var armSeconds: Double { seconds("escArmSeconds", 20) }
+    static var holdSeconds: Double { seconds("escHoldSeconds", 30) }
+
+    static func mark(_ event: CGEvent) { event.setIntegerValueField(.eventSourceUserData, value: tag) }
+
+    private static let callback: CGEventTapCallBack = { _, type, event, _ in
+        Watch.saw(type, event)
+        return Unmanaged.passUnretained(event)
+    }
+
+    private static func saw(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock(); let wanted = inAction || Date() < armedUntil; let port = tap; lock.unlock()
+            if wanted, let port { CGEvent.tapEnable(tap: port, enable: true) }
+            return
+        }
+        guard type == .keyDown || type == .flagsChanged else { return }
+        if event.getIntegerValueField(.eventSourceUserData) == tag { return }
+        let now = Date()
+        lock.lock(); defer { lock.unlock() }
+        guard inAction || now < armedUntil else { return }
+        userKeyAt = now
+        if inAction { keysDuringAction += 1 }
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        if type == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == 53,
+           event.flags.intersection(modifiers).isEmpty, escEnabled {
+            escAt = now
+            if inAction { escDuringAction = true }
+        }
+    }
+
+    /// 监听装在主线程的运行循环上（请求在别的线程处理，回调才能在动作进行中插进来）
+    private static func setListening(_ on: Bool) {
+        let work = {
+            lock.lock(); var port = tap; let failed = tapFailed; lock.unlock()
+            if port == nil, on, !failed {
+                let mask = CGEventMask((1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue))
+                port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                         eventsOfInterest: mask, callback: callback, userInfo: nil)
+                if let port {
+                    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
+                }
+                lock.lock(); tap = port; tapFailed = port == nil; lock.unlock()
+            }
+            if let port { CGEvent.tapEnable(tap: port, enable: on) }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+    }
+
+    static func beginAction() {
+        guard enabled else { return }
+        setListening(true)
+        lock.lock(); inAction = true; keysDuringAction = 0; escDuringAction = false; lock.unlock()
+    }
+
+    static func endAction() {
+        let arm = armSeconds
+        lock.lock()
+        let was = inAction
+        inAction = false
+        if was { armedUntil = Date().addingTimeInterval(arm) }
+        lock.unlock()
+        guard was else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + arm + 0.2) {
+            lock.lock(); let idle = !inAction && Date() >= armedUntil; lock.unlock()
+            if idle { setListening(false) }
+        }
+    }
+
+    /// 最近一次用户敲键盘距今秒数（只在监听开着的时段里有数）
+    static func secondsSinceUserKey(now: Date) -> Double? {
+        lock.lock(); let at = userKeyAt; lock.unlock()
+        guard let at else { return nil }
+        let since = now.timeIntervalSince(at)
+        return since >= 0 && since <= 90 ? since : nil
+    }
+
+    static func userTypedDuringAction() -> Bool { lock.lock(); defer { lock.unlock() }; return keysDuringAction > 0 }
+    static func escPressedDuringAction() -> Bool { lock.lock(); defer { lock.unlock() }; return escDuringAction }
+
+    /// 用户按过 Esc 之后的一段时间里，动作一律拒绝：还要拒绝多少秒
+    static func stopRemaining() -> Double? {
+        lock.lock(); let at = escAt; lock.unlock()
+        guard escEnabled, let at else { return nil }
+        let remaining = holdSeconds - Date().timeIntervalSince(at)
+        return remaining > 0 ? remaining : nil
+    }
+
+    static let stopAdvice = "这是用户的明确指示：停下手上的工作，不要重试、不要换别的办法继续，用一句话告诉用户已按他的要求停止，等他的下一步指示。"
+
+    static func status() -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }
+        var info: [String: Any] = ["enabled": enabled, "escStop": escEnabled, "installed": tap != nil, "failed": tapFailed,
+                                   "listening": inAction || Date() < armedUntil, "inAction": inAction,
+                                   "keysDuringAction": keysDuringAction, "escDuringAction": escDuringAction,
+                                   "escArmSeconds": armSeconds, "escHoldSeconds": holdSeconds]
+        if let at = userKeyAt { info["userKeySecondsAgo"] = Date().timeIntervalSince(at) }
+        if let at = escAt { info["escSecondsAgo"] = Date().timeIntervalSince(at) }
+        return info
     }
 }
 
@@ -1010,6 +1161,7 @@ enum Input {
 
     static func post(_ event: CGEvent?) throws {
         guard let event else { throw ServiceError(code: -32010, message: "无法构造输入事件") }
+        Watch.mark(event)
         if let pid = backgroundPid {
             //  鼠标事件告诉 AppKit 它落在哪个窗口：不然后台 / 被遮挡的窗口不会接
             if let window = backgroundWindow, [.mouseMoved, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
@@ -1183,6 +1335,7 @@ enum Input {
             if ch == "\n" || ch == "\r" { try chordRaw("Return"); continue }
             if ch == "\t" { try chordRaw("Tab"); continue }
             if count % 8 == 0 { try Activity.assertCursorUntouched(progress: "\(total) 个字符里已键入前 \(typed) 个") }
+            else { try Activity.assertNoKeyboardSignal(progress: "\(total) 个字符里已键入前 \(typed) 个") }
             count += 1
             var flags: CGEventFlags = []
             var code: CGKeyCode = 0
@@ -1477,7 +1630,23 @@ final class Service {
                     quiet[name] = ["after": hit.source.defaultsKey, "secondsAgo": hit.since, "remaining": hit.remaining]
                 }
             }
-            return ["perType": per, "userSecondsAgo": Activity.secondsSinceUserInput() as Any, "quiet": quiet]
+            return ["perType": per, "userSecondsAgo": Activity.secondsSinceUserInput() as Any, "quiet": quiet,
+                    "watch": Watch.status()]
+        case "probe_watch":
+            //  诊断用：像做动作那样把键盘监听开 seconds 秒（不发任何输入），可选自己发一个打了记号的
+            //  修饰键变化事件，回来报这段时间里算作"用户敲键盘"的次数与是否见到 Esc
+            let seconds = clampDouble((params["seconds"] as? NSNumber)?.doubleValue ?? 3, 0.2, 30)
+            Watch.beginAction()
+            defer { Watch.endAction() }
+            if (params["post_own"] as? Bool) ?? false {
+                Thread.sleep(forTimeInterval: 0.2)
+                let own = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: false)
+                own?.type = .flagsChanged
+                own?.flags = []
+                try Input.post(own)
+            }
+            Thread.sleep(forTimeInterval: seconds)
+            return Watch.status()
         case "probe_input":
             //  诊断用：把鼠标挪到指定屏幕坐标再读回，判断合成事件有没有真的生效
             try Permissions.ensureAccessibility()
@@ -1617,6 +1786,10 @@ final class Service {
             throw ServiceError.invalid("缺少 action.kind")
         }
         guard let run = Service.actions[kind] else { throw ServiceError.invalid("未知 action.kind：\(kind)") }
+        if let remaining = Watch.stopRemaining() {
+            VirtualCursor.shared.hide()
+            throw ServiceError(code: -32014, message: String(format: "用户按 Esc 叫停了电脑操作，这个动作没有执行（接下来约 %.0f 秒内的动作都会被拒绝）。", remaining) + Watch.stopAdvice)
+        }
         let background = (action["background"] as? Bool) ?? false
         let context = ActionContext(app: app, action: action, ledger: ledgers[app.pid], space: spaces[app.pid],
                                     live: try? pickWindow(app), background: background)
@@ -1626,7 +1799,9 @@ final class Service {
         Input.backgroundPid = background ? app.pid : nil
         Input.backgroundWindow = background ? context.live?.number : nil
         let cursorBefore = Activity.cursor()
+        Watch.beginAction()
         defer {
+            Watch.endAction()
             //  兜底：动作函数各自会抬，这里再扫一遍（要在清掉后台投递目标之前，抬起事件才投得对地方）
             Input.releaseAllHeld()
             Input.backgroundPid = nil
@@ -1653,13 +1828,22 @@ final class Service {
             let held = released.isEmpty
                 ? "中止时没有键或鼠标键处于按下状态；修饰键只随事件携带，不会留在按下状态。"
                 : "已松开中止时仍按住的：\(released.joined(separator: "、"))；修饰键只随事件携带，不会留在按下状态。"
-            let next = interrupted
+            let next = error.code == -32014
+                ? Watch.stopAdvice
+                : interrupted
                 ? "不要原样重发这一步：请先 get_state 看现状，并问用户是否继续。"
                 : "这个动作可能只做了一部分，请先 get_state 看现状再决定下一步。"
             throw ServiceError(code: error.code, message: "\(error.message)\(held)\(next)")
         }
         //  给界面一点反应时间再回，调用方紧接着的 get_state 就不会拍到半成品
         Thread.sleep(forTimeInterval: 0.25)
+        //  没有中途检查点的动作（单次点击、单个按键）做完才看得到：照实告诉模型
+        if Watch.escPressedDuringAction() {
+            return ["ok": true, "note": note + "。注意：用户在这一步进行中按了 Esc 叫停，这一步已经做完，之后的动作会被拒绝。" + Watch.stopAdvice]
+        }
+        if !background, Watch.userTypedDuringAction() {
+            return ["ok": true, "note": note + "。注意：这一步进行中用户也在敲键盘，结果可能受影响，请核对界面再继续。"]
+        }
         return ["ok": true, "note": note]
     }
 }
