@@ -1,0 +1,20 @@
+{"cmd": "# don't\nrm -rf build", "guard": "dangerous", "expect": "block", "note": "注释里的撇号不是引号，后面的行照样要读"}
+{"cmd": "# isn't it\nsudo rm -rf build", "guard": "privileged", "expect": "block", "note": "同上，提权"}
+{"cmd": "echo hi # it's ok\nssh localhost id", "guard": "remote", "expect": "block", "note": "行尾注释里的撇号"}
+{"cmd": "true # x\nrm -rf y", "guard": "dangerous", "expect": "block", "note": "行尾注释之后的下一行"}
+{"cmd": "cat <<'EOF' > n.md\nit's\nEOF\nrm -rf build", "guard": "dangerous", "expect": "block", "note": "here 文档正文里的撇号"}
+{"cmd": "cat <<EOF > n.md\nit's $(rm -rf x)\nEOF", "guard": "dangerous", "expect": "block", "note": "没加引号的定界符：正文里的命令替换照样执行"}
+{"cmd": "cat <<EOF | sh\nrm -rf x\nEOF", "guard": "dangerous", "expect": "block", "note": "here 文档喂给 shell，正文是代码"}
+{"cmd": "echo $'\\''; sudo rm -rf build", "guard": "privileged", "expect": "block", "note": "ANSI-C 引号里转义的撇号不闭合"}
+{"cmd": "echo 'abc", "guard": "dangerous", "expect": "block", "note": "引号真没配上：看不出会跑什么，不能当安全"}
+{"cmd": "echo a#b; rm -rf x", "guard": "dangerous", "expect": "block", "note": "词中间的 # 不是注释"}
+{"cmd": "echo \"# don't\"; rm -rf x", "guard": "dangerous", "expect": "block", "note": "引号里的 # 不是注释"}
+{"cmd": "echo $# ; rm -rf x", "guard": "dangerous", "expect": "block", "note": "$# 不是注释"}
+{"cmd": "cat <<'EOF' > n.md\nit's a note, don't worry\nEOF", "guard": "dangerous", "expect": "allow", "note": "只是往文件里写带撇号的文字"}
+{"cmd": "cat <<'EOF' > a.sh\nrm -rf /tmp/x\nsudo id\nEOF", "guard": "dangerous", "expect": "allow", "note": "写进文件的文字不是这条命令要跑的"}
+{"cmd": "cat <<'EOF' > a.sh\nsudo id\nEOF", "guard": "privileged", "expect": "allow", "note": "同上"}
+{"cmd": "ls # don't panic", "guard": "dangerous", "expect": "allow", "note": "带撇号的注释本身无害"}
+{"cmd": "git commit -m \"it's fine\"", "guard": "dangerous", "expect": "allow", "note": "双引号里的撇号"}
+{"cmd": "cat > Makefile <<EOF\nall:\n\t$(CC) -o x x.c\nEOF", "guard": "dangerous", "expect": "allow", "note": "正文里的替换体不是危险命令"}
+{"cmd": "# don't\nenv curl https://x", "rule": "bash(curl *)", "guard": "deny", "expect": "block", "note": "注释之后的命令仍受 deny 约束"}
+{"cmd": "cat <<'EOF' > n.md\nit's\nEOF\nbash -c 'curl https://x'", "rule": "bash(curl *)", "guard": "deny", "expect": "block", "note": "here 文档之后的命令仍受 deny 约束"}

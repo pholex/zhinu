@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"content":"It is currently sunny and 22°C in Paris,","role":"assistant"},"index":0}],"created":1790565125,"id":"reply-b","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":13,"prompt_tokens":150,"total_tokens":226}}
+
+data: {"choices":[{"delta":{"content":" while Tokyo is 0°C.","role":"assistant"},"index":0}],"created":1790565125,"id":"reply-b","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":21,"prompt_tokens":150,"total_tokens":234}}
+
+data: {"choices":[{"delta":{"extra_content":{"google":{"thought_signature":"fixture-signature"}},"role":"assistant"},"finish_reason":"stop","index":0}],"created":1790565125,"id":"reply-b","model":"gemini-3.8-flash","object":"chat.completion.chunk","usage":{"completion_tokens":21,"prompt_tokens":192,"total_tokens":276}}
+
+data: [DONE]
+
