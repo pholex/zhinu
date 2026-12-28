@@ -363,6 +363,16 @@ SYSTEM_STYLE = """回答风格：一律用中文，包括中间的过程说明�
 
 SYSTEM_PROMPT = f"{SYSTEM_IDENTITY}\n\n{SYSTEM_HARNESS_RULES}\n\n{SYSTEM_STYLE}"
 
+#  几处指令内容相反时谁说了算。各段自己的开头只讲得清它与「用户这次说的话」的关系，
+#  段与段之间（记忆对项目指令、记忆对全局指令、全局记忆对项目记忆）没人裁决，
+#  模型每次选的可能不一样。只在同时载入了两处以上时才放：只有项目指令的会话
+#  （一次性、服务、嵌入）提示不变。
+INSTRUCTION_PRECEDENCE = (
+    "\n\n以上几处指令内容相反时的先后：用户这次说的话最先；其次是项目级的（项目指令、"
+    "带 [本项目] 标记的记忆）；再次是全局级的（不带标记的个人记忆、用户的全局指令）。"
+    "同一级的两处相反时不要自己选：指出两处来源和冲突内容，向用户确认后再做受影响的操作。"
+)
+
 #  remember 工具的用法。单独成段、不写进 SYSTEM_HARNESS_RULES：只有终端主会话挂这个
 #  工具，别的入口（一次性、服务、嵌入）的核心提示一个字都不该因它而变
 MEMORY_TOOL_RULES = """
@@ -2234,6 +2244,9 @@ class Agent:
                     f"先完整阅读随包分发的扩展指南再动手：{extending_doc}",
                 )
             )
+        #  用户的全局指令排在个人记忆与项目指令之前：越具体的越靠后、越靠近任务
+        if self.config.user_instructions:
+            segments.append(("全局指令", self.config.user_instructions))
         if self._prompt_tool_available("remember"):
             segments.append(("记忆工具", MEMORY_TOOL_RULES))
         #  个人记忆排在项目指令前面：项目自己的约定更具体，放在后面更靠近任务
@@ -2242,6 +2255,8 @@ class Agent:
         project = self._project_instructions(sources=sources)
         if project:
             segments.append(("项目指令", project))
+        if sum(map(bool, (self.config.user_instructions, self.config.personal_memory, project))) > 1:
+            segments.append(("指令先后", INSTRUCTION_PRECEDENCE))
         skills_block = skills.index_block(
             self.skills,
             max_tokens=int(self.config.context_limit * self._SKILL_BUDGET_RATIO),

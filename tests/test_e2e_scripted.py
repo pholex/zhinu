@@ -113,6 +113,7 @@ class E2ECase(unittest.TestCase):
             "XIAOYU_GOAL_JUDGE": "0",
             #  开发机上存着的个人记忆不该进 e2e 的 system prompt
             "XIAOYU_ENABLE_MEMORY": "0",
+            "XIAOYU_ENABLE_USER_INSTRUCTIONS": "0",
             "XIAOYU_LIVE_INPUT": "0",
             #  出厂起始档是 auto（工作区内改文件免确认），e2e 断言的是权限线协议，
             #  钉在确认档让每次写文件都走一遍 permission 请求；起始档本身由
