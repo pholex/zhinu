@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from scripts.sdk_release import index_files, main, missing_files, simple_index_files, verify
 from scripts.build_sdk import verify_wheel
@@ -122,6 +122,42 @@ class ReleaseTests(unittest.TestCase):
                 patch("time.sleep"):
             main()
         self.assertEqual(lagging.call_count, 3)
+
+    def test_wait_retries_a_dropped_connection_instead_of_failing_the_release(self):
+        name = "xiaoyu_agent-0.58.0-py3-none-any.whl"
+        published = {name: self.manifest["files"]["kernel/" + name]}
+        # The upload already succeeded; one poll loses its connection, the next one answers.
+        polls = iter([URLError(ConnectionResetError(104, "Connection reset by peer")), published])
+
+        def poll(*_):
+            item = next(polls)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        argv = ["sdk_release.py", "wait", str(self.root), "--package", "kernel"]
+        with patch("sys.argv", argv), \
+                patch("scripts.sdk_release.index_files", side_effect=poll) as flaky, \
+                patch("scripts.sdk_release.simple_index_files", return_value=published), \
+                patch("time.sleep"):
+            main()
+        self.assertEqual(flaky.call_count, 2)
+
+    def test_a_connection_that_stays_down_fails_with_the_network_error(self):
+        argv = ["sdk_release.py", "wait", str(self.root), "--package", "kernel", "--timeout", "0"]
+        with patch("sys.argv", argv), \
+                patch("scripts.sdk_release.index_files", side_effect=URLError("down")), \
+                patch("time.sleep"), self.assertRaises(URLError):
+            main()
+
+    def test_an_http_error_is_not_retried(self):
+        argv = ["sdk_release.py", "wait", str(self.root), "--package", "kernel"]
+        refused = HTTPError("url", 403, "forbidden", {}, None)
+        with patch("sys.argv", argv), \
+                patch("scripts.sdk_release.index_files", side_effect=refused) as index, \
+                patch("time.sleep"), self.assertRaises(HTTPError):
+            main()
+        self.assertEqual(index.call_count, 1)
 
     def test_stage_ignores_the_simple_index(self):
         argv = ["sdk_release.py", "stage", str(self.root), "--package", "kernel",

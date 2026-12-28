@@ -110,10 +110,20 @@ def main() -> None:
     deadline = time.monotonic() + args.timeout
     project = PROJECTS[args.package]
     while True:
-        missing = missing_files(manifest, args.package, index_files(project, manifest["version"]))
-        if args.action == "wait" and not missing:
-            # Stage decides uploads from the JSON API alone; wait also needs the index pip reads.
-            missing = missing_files(manifest, args.package, simple_index_files(project, manifest["version"]))
+        try:
+            missing = missing_files(manifest, args.package, index_files(project, manifest["version"]))
+            if args.action == "wait" and not missing:
+                # Stage decides uploads from the JSON API alone; wait also needs the index pip reads.
+                missing = missing_files(manifest, args.package, simple_index_files(project, manifest["version"]))
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            # A dropped connection says nothing about what is published: ask again until the
+            # deadline. Never read it as "missing", or stage would upload a file that is there.
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(min(5, max(0, deadline - time.monotonic())))
+            continue
         if args.action != "wait" or not missing:
             break
         if time.monotonic() >= deadline:
