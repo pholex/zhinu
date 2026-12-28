@@ -1669,7 +1669,8 @@ def resume_command(argv: list[str]) -> int:
         elif recorded := last_model(chosen.path):
             config.model = recorded
         permissions = Permissions.load(config.workspace, include_workspace=trust.trusted)
-        memory_note = "" if prompt else load_personal_memory(config)
+        memory_note = "" if prompt else "\n".join(
+            line for line in (load_user_instructions(config), load_personal_memory(config)) if line)
         if prompt:
             approver, sink = oneshot_frontend(permissions, args.output_format)
             repl_fn, note, asker, secret_prompt = repl, None, None, None
@@ -3020,7 +3021,8 @@ def main(argv: list[str] | None = None) -> int:
             workspace_trusted=trust.trusted,
         )
         permissions = Permissions.load(config.workspace, include_workspace=trust.trusted)
-        memory_note = "" if prompt else load_personal_memory(config)
+        memory_note = "" if prompt else "\n".join(
+            line for line in (load_user_instructions(config), load_personal_memory(config)) if line)
         #  一次性模式不进 TUI：输出常被管道/重定向接走，格式由 --output-format 决定
         if prompt:
             approver, sink = oneshot_frontend(permissions, args.output_format)
@@ -3481,6 +3483,30 @@ def user_shell(agent: Agent, command: str) -> ShellResult:
         }
     )
     return ShellResult(command, proc.returncode, proc.stdout, proc.stderr)
+
+
+def load_user_instructions(config: Config) -> str:
+    """把用户的全局指令文件填进 config，返回开场要打的那一行（没有这个文件就空串）。
+
+    只由交互式入口调用，理由见 user_instructions.py。载入了什么要说：这段话每一轮都在
+    提示里，用户得知道它在场，也得知道超长时被截掉了多少。
+    """
+    from . import user_instructions
+
+    if not config.enable_user_instructions:
+        return ""
+    path = user_instructions.default_path()
+    try:
+        loaded = user_instructions.load(path)
+    except OSError as exc:
+        return ui.warning(f"[注意] 全局指令 {path} 没有载入：{exc}")
+    config.user_instructions = loaded.text
+    if not loaded.text:
+        return ""
+    line = ui.secondary(f"已载入全局指令 {path}（{loaded.included} 字）")
+    if loaded.total > loaded.included:
+        line += ui.warning(f"，超出 {user_instructions.CAP} 字上限的 {loaded.total - loaded.included} 字没有载入")
+    return line
 
 
 def load_personal_memory(config: Config) -> str:

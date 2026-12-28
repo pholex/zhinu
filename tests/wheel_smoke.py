@@ -271,6 +271,7 @@ print(json.dumps({
             XIAOYU_ENABLE_WEB_FETCH="0",
             XIAOYU_ENABLE_COMPUTER_USE="0",
             XIAOYU_ENABLE_MEMORY="0",
+            XIAOYU_ENABLE_USER_INSTRUCTIONS="0",
             XIAOYU_SANDBOX="0",
         )
         proc = run(

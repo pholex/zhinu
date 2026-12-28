@@ -475,6 +475,10 @@ class Config:
     #  执行记录判一次，未达成顶回去一次（见 goal_judge.py）。默认关：每次核对多发
     #  一次请求，材料里带本轮的工具参数与输出摘录；没设目标时开着也不会发生。
     goal_judge: bool = False
+    #  开场载入用户配置目录下的全局指令文件（见 user_instructions.py）。只在交互式终端会话生效。
+    enable_user_instructions: bool = True
+    #  载入的那一段正文，由终端入口填
+    user_instructions: str = ""
     #  开场载入用户确认过的个人记忆（见 personal_memory.py）。只在交互式终端会话生效。
     enable_memory: bool = True
     #  载入的那一段正文，由终端入口填；别的入口不填，这里就始终是空的
@@ -754,6 +758,8 @@ class Config:
             cfg.suggestions = flag.strip().lower() not in ("0", "false", "no", "off")
         if (flag := os.environ.get("XIAOYU_GOAL_JUDGE")) is not None:
             cfg.goal_judge = flag.strip().lower() in ("1", "true", "yes", "on")
+        if (flag := os.environ.get("XIAOYU_ENABLE_USER_INSTRUCTIONS")) is not None:
+            cfg.enable_user_instructions = flag.strip().lower() not in ("0", "false", "no", "off")
         if (flag := os.environ.get("XIAOYU_ENABLE_MEMORY")) is not None:
             cfg.enable_memory = flag.strip().lower() not in ("0", "false", "no", "off")
         if (flag := os.environ.get("XIAOYU_ENABLE_ASKPASS")) is not None:
