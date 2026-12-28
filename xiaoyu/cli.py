@@ -88,7 +88,7 @@ SLASH_COMMANDS: dict[str, str] = {
     "/mode": "切换模式（/mode default|auto|plan），TUI 里 Shift-Tab 同效",
     "/plan": "只读规划态开关（/plan on|off）：/mode plan 的别名",
     "/goal": "本会话的验收目标（/goal <一句话> 设定、/goal 看当前、/goal clear 清除）：模型收尾前会被要求核对是否达成",
-    "/memory": "个人记忆：无参列出；/memory add <一句话> 记一条，以后每场都带上；/memory forget <序号> 删掉",
+    "/memory": "个人记忆：无参列出；/memory add <一句话> 记一条，以后每场都带上（加 --project 只在本项目带）；/memory forget <序号> 删掉",
     "/perm": "查看权限规则与会话授权",
     "/allow": "持久允许，如 /allow bash(git *)、/allow write_file",
     "/deny": "持久拒绝（任何模式下都拦，包括 --yolo）",
@@ -3491,10 +3491,13 @@ def load_personal_memory(config: Config) -> str:
     """
     from . import personal_memory
 
+    #  载入关着也给工具和项目名：关的是「开场带上」，用户照样可以让它记
+    config.memory_project = personal_memory.project_key(config.workspace)
+    config.memory_tool = True
     if not config.enable_memory:
         return ""
     try:
-        loaded = personal_memory.load()
+        loaded = personal_memory.load(project=config.memory_project)
     except (OSError, ValueError, StateError) as exc:
         return ui.warning(f"[注意] 个人记忆没有载入：{exc}")
     config.personal_memory, config.memory_rules = loaded.text, loaded.rules
@@ -3502,7 +3505,9 @@ def load_personal_memory(config: Config) -> str:
         return ""
     line = ui.secondary(f"已载入 {loaded.count} 条个人记忆（/memory 查看）")
     if loaded.skipped:
-        line += ui.warning(f"，{loaded.skipped} 条超出 {personal_memory.BUDGET} 字上限没有载入")
+        line += ui.warning(f"，{loaded.skipped} 条超出 {personal_memory.BUDGET} 字上限没有载入，说一句「整理一下记忆」可以腾地方")
+    elif loaded.used > personal_memory.BUDGET * personal_memory.TIDY_RATIO:
+        line += ui.secondary(f"，已用 {loaded.used}/{personal_memory.BUDGET} 字，说一句「整理一下记忆」可以腾地方")
     return line
 
 
@@ -3515,35 +3520,40 @@ def _refresh_memory_rules(agent: Agent) -> None:
     from . import personal_memory
 
     if agent.config.enable_memory:
-        loaded = personal_memory.load()
+        loaded = personal_memory.load(project=agent.config.memory_project)
         agent.config.personal_memory, agent.config.memory_rules = loaded.text, loaded.rules
 
 
 def memory_slash(agent: Agent, rest: list[str]) -> None:
-    """/memory、/memory add <一句话>、/memory forget <序号>。"""
+    """/memory、/memory add [--project] <一句话>、/memory forget <序号>。"""
     from . import personal_memory
 
-    action, text = (rest[0], " ".join(rest[1:])) if rest else ("", "")
+    project = agent.config.memory_project
+    here = bool(project) and rest[1:2] == ["--project"]
+    action, text = (rest[0], " ".join(rest[2 if here else 1:])) if rest else ("", "")
     try:
         if action == "add":
             path = getattr(agent.session_log, "path", None)
-            record = personal_memory.add(text, source=f"/memory add {path.stem if path else ''}".strip())
+            record = personal_memory.add(
+                text, source=f"/memory add {path.stem if path else ''}".strip(),
+                project=project if here else "", visible=project)
             #  system prompt 建好就不动（前缀缓存），所以这一场靠对话里的这句话生效
             agent._record({  # noqa: SLF001 - 同 user_memo
                 "role": "user", "content": f"（备忘，已记入个人记忆，照此执行，不必回应）：{record.candidate.text}"})
             _refresh_memory_rules(agent)
             tail = "" if agent.config.enable_memory else "；载入已关（XIAOYU_ENABLE_MEMORY=0），以后的会话不会带上"
-            print(ui.success(f"  已记住，本会话起生效{tail}"))
+            where = "，只在这个项目的会话里带上" if here else ""
+            print(ui.success(f"  已记住，本会话起生效{where}{tail}"))
         elif action == "forget" and text.isdecimal():
-            print(ui.success(f"  已删除：{personal_memory.forget(int(text))}"))
+            print(ui.success(f"  已删除：{personal_memory.forget(int(text), project=project)}"))
             _refresh_memory_rules(agent)
             print(ui.secondary("  新会话和之后委托的子 agent 不再带上；本会话已经载入的要到 /clear 之后才撤掉"))
         elif action:
-            print(ui.secondary("  用法：/memory、/memory add <一句话>、/memory forget <序号>"))
+            print(ui.secondary("  用法：/memory、/memory add [--project] <一句话>、/memory forget <序号>"))
         else:
-            records = personal_memory.entries()
+            records = personal_memory.entries(project=project)
             for number, record in enumerate(records, 1):
-                print(f"  {number}. {' '.join(record.candidate.text.split())}")
+                print(f"  {number}. {personal_memory.shown(record)}")
             if not records:
                 print(ui.secondary("  还没有个人记忆；/memory add <一句话> 记一条，以后每场终端会话都带上"))
             elif not agent.config.enable_memory:

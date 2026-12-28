@@ -50,7 +50,8 @@ class StateDB:
             yield db
             db.commit()
         except sqlite3.Error as exc:
-            raise StateError("State database operation failed; original file retained") from exc
+            #  带上原因：「只读」「打不开」和「库坏了」要用户做的事完全不同
+            raise StateError(f"State database operation failed ({exc}); original file retained") from exc
         finally:
             if db is not None:
                 db.close()

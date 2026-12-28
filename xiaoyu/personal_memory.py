@@ -12,10 +12,16 @@
 
 全部载入而不按关键词检索：「密钥不要回显」这种规则，恰恰是在用户没提到密钥的时候才
 需要它在场。代价是必须短，所以有字数上限，超出的整条不载并告诉用户。
+
+两个作用域：不带项目的每场都载；带项目的只在那个仓库里开的会话载。项目按仓库根的
+绝对路径认，与项目指令文件的收集边界是同一条——「这个仓库的事」两边指的是同一个地方。
+项目记忆与项目指令文件的分工：能给所有协作者看的约定写进指令文件、随仓库走；只属于
+这台机器这个人的（本机路径、个人习惯、不便入库的事实）才记在这里。
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import getpass
 import os
@@ -23,7 +29,7 @@ from pathlib import Path
 import time
 import uuid
 
-from .config import user_config_dir
+from .config import project_root, user_config_dir
 from .memory import MemoryCandidate, MemoryRecord, MemoryScope, MemoryStore
 
 #  越靠前越先占预算。episode 是一次性经历，skill 走技能目录，都不进开场
@@ -31,6 +37,9 @@ KINDS = ("preference", "lesson", "fact")
 RULE_KINDS = KINDS[:2]
 BUDGET = 2_000
 ENTRY_CAP = 300
+#  用到这个比例，开场那一行就提醒该整理了：等到放不下才说，丢的已经是整条规矩
+TIDY_RATIO = 0.6
+PROJECT_TAG = "[本项目] "
 
 LEAD = (
     "\n\n用户的个人记忆（用户逐条确认过，可能已过时）。照着做；与用户这次说的话冲突时，"
@@ -56,39 +65,55 @@ def local_owner() -> str:
         return "local"
 
 
+def project_key(workspace: Path | None) -> str:
+    """这个工作区的项目记忆归在哪个名下：所在仓库根的绝对路径；不在仓库里就是它自己。"""
+    return str(project_root(Path(workspace).resolve())) if workspace else ""
+
+
 @dataclass(frozen=True)
 class Loaded:
     text: str = ""
     count: int = 0
     skipped: int = 0  # 超出字数上限、没有载入的条数
     rules: str = ""  # 给子 agent 的那一段
+    used: int = 0  # 已占的字数，对着 BUDGET 看
 
 
 def _line(text: str) -> str:
     return " ".join(text.split())
 
 
-def entries(path: Path | None = None) -> list[MemoryRecord]:
-    """当前有效的个人记忆，按载入顺序。库不存在时返回空，不为了读而建库。"""
+def entries(path: Path | None = None, project: str = "") -> list[MemoryRecord]:
+    """当前有效的个人记忆，按载入顺序；给了 project 就连那个项目名下的一起。
+
+    库不存在时返回空，不为了读而建库。
+    """
     path = path or default_path()
     if not os.path.lexists(path):
         return []
     now = time.time()
+    store, owner = MemoryStore(path), local_owner()
     records = [
-        record for record in MemoryStore(path).list(MemoryScope(local_owner()), status="active")
+        record for scope in dict.fromkeys(("", project))
+        for record in store.list(MemoryScope(owner, scope), status="active")
         if record.candidate.kind in KINDS
         and (record.candidate.expires_at is None or record.candidate.expires_at > now)
     ]
     return sorted(records, key=lambda record: (KINDS.index(record.candidate.kind), record.created_at))
 
 
-def load(path: Path | None = None) -> Loaded:
+def shown(record: MemoryRecord) -> str:
+    """一条记忆给人和模型看的样子：项目名下的带标记，好知道它只在这个仓库里生效。"""
+    return (PROJECT_TAG if record.scope.project else "") + _line(record.candidate.text)
+
+
+def load(path: Path | None = None, project: str = "") -> Loaded:
     """拼好放进 system prompt 的那一段。放不下的整条不要：截断可能把「不要」截没了。"""
     lines: list[str] = []
     rules: list[str] = []
     used = skipped = 0
-    for record in entries(path):
-        line = f"- {_line(record.candidate.text)}"
+    for record in entries(path, project):
+        line = f"- {shown(record)}"
         if used + len(line) > BUDGET:
             skipped += 1
             continue
@@ -97,11 +122,17 @@ def load(path: Path | None = None) -> Loaded:
             rules.append(line)
         used += len(line)
     return Loaded(LEAD + "\n".join(lines) if lines else "", len(lines), skipped,
-                  RULES_LEAD + "\n".join(rules) if rules else "")
+                  RULES_LEAD + "\n".join(rules) if rules else "", used)
 
 
-def add(text: str, *, source: str, path: Path | None = None) -> MemoryRecord:
-    """用户亲口要记的一句话：自己写的就是自己确认的，直接生效。
+def add(text: str, *, source: str, path: Path | None = None, kind: str = "preference",
+        project: str = "", replaces: Sequence[str] = (), visible: str = "") -> MemoryRecord:
+    """用户确认要记的一句话，直接生效。调用方负责让用户看过原文。
+
+    `project` 非空时只在那个项目的会话里载入。`replaces` 是要被这一条顶替的旧记忆
+    （照抄原文，带不带项目标记都认）：合并、改短、改类别都靠它，新的记成之后旧的才删，
+    中途失败不会两头落空。`visible` 是这场会话所在的项目：查重和找旧条目时把它名下的
+    也算上，这样一条项目记忆可以被改记成全局的，反过来也行。
 
     不合适的抛 ValueError。像密钥的不收：记忆每场都会发给模型供应商。
     """
@@ -110,21 +141,35 @@ def add(text: str, *, source: str, path: Path | None = None) -> MemoryRecord:
     text = _line(text)
     if not text:
         raise ValueError("没有内容")
+    if kind not in KINDS:
+        raise ValueError(f"类别只能是 {'、'.join(KINDS)}")
     if len(text) > ENTRY_CAP:
         raise ValueError(f"太长了（{len(text)} 字，上限 {ENTRY_CAP}）；记忆每场都会带上，请写短一点")
     if redact(text) != text:
         raise ValueError("里面像是有密钥或密码。记忆每场会话都会发给模型，不要存凭据")
-    if any(_line(record.candidate.text) == text for record in entries(path)):
+    current = entries(path, visible or project)
+    retired: list[MemoryRecord] = []
+    for old in replaces:
+        wanted = _line(str(old)).removeprefix(PROJECT_TAG.strip()).strip()
+        match = next((record for record in current
+                      if record not in retired and _line(record.candidate.text) == wanted), None)
+        if match is None:
+            raise ValueError(f"没有这条可替换：{wanted[:40]}（要照抄现有记忆的原文）")
+        retired.append(match)
+    if any(_line(record.candidate.text) == text for record in current if record not in retired):
         raise ValueError("已经记过了")
-    store, scope = MemoryStore(path or default_path()), MemoryScope(local_owner())
+    store, scope = MemoryStore(path or default_path()), MemoryScope(local_owner(), project)
     record = store.propose(scope, MemoryCandidate(
-        key=f"note-{uuid.uuid4().hex[:12]}", text=text, kind="preference", source_ref=source, evidence=text))
-    return store.accept(scope, record.id, reviewer=local_owner())
+        key=f"note-{uuid.uuid4().hex[:12]}", text=text, kind=kind, source_ref=source, evidence=text))
+    record = store.accept(scope, record.id, reviewer=local_owner())
+    for old in retired:
+        store.forget(old.scope, old.candidate.key)
+    return record
 
 
-def forget(number: int, path: Path | None = None) -> str:
+def forget(number: int, path: Path | None = None, project: str = "") -> str:
     """按 `entries()` 里的序号（从 1 数）删掉一条，返回它的内容。"""
-    records = entries(path)
+    records = entries(path, project)
     if not 1 <= number <= len(records):
         raise ValueError(f"没有第 {number} 条（共 {len(records)} 条）")
     record = records[number - 1]
