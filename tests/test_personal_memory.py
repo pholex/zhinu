@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from xiaoyu.agents import AgentSpec, execute_delegation
 from xiaoyu.cli_memory import memory_command
 from xiaoyu.config import Config
 from xiaoyu.memory import MemoryCandidate, MemoryScope, MemoryStore
+from xiaoyu._state_db import StateError
 
 from xiaoyu.agent import Usage
 from xiaoyu.providers import Registry
@@ -21,7 +23,7 @@ from xiaoyu.render import PlainSink
 
 from .test_agent_paths import AgentTestCase, FakeClient
 from .test_chenshu import HAS_GIT, ChenshuCase
-from .test_subagent_knobs import text_turn
+from .test_subagent_knobs import text_turn, tool_turn
 
 
 class StoreCase(TestCase):
@@ -61,6 +63,23 @@ class LoadTest(StoreCase):
         #  子 agent 只拿规矩，不拿事实
         self.assertEqual(loaded.rules, pm.RULES_LEAD + "- 偏好在前")
 
+    def test_project_entries_load_only_in_that_project(self) -> None:
+        self.put("处处都守")
+        self.put("只在这个仓库", project="/repo")
+        self.put("别的仓库的", project="/other")
+        loaded = pm.load(project="/repo")
+        self.assertEqual(loaded.text, pm.LEAD + "- 处处都守\n- [本项目] 只在这个仓库")
+        self.assertIn("只在这个仓库", loaded.rules)
+        self.assertEqual(loaded.used, len("- 处处都守") + len("- [本项目] 只在这个仓库"))
+        self.assertNotIn("仓库", pm.load().text)
+
+    def test_project_is_the_repository_root(self) -> None:
+        root = self.path.parent.resolve()
+        (root / ".git").mkdir()
+        (root / "pkg" / "sub").mkdir(parents=True)
+        self.assertEqual(pm.project_key(root / "pkg" / "sub"), str(root))
+        self.assertEqual(pm.project_key(None), "")
+
     def test_facts_alone_give_no_rules(self) -> None:
         self.put("只有事实", kind="fact")
         self.assertEqual(pm.load().rules, "")
@@ -99,6 +118,37 @@ class EditTest(StoreCase):
                 pm.add(text, source="t")
         self.assertEqual(pm.load().count, 1)
 
+    def test_kind_decides_what_sub_agents_get(self) -> None:
+        pm.add("某台机器也是宿主机", source="t", kind="fact")
+        pm.add("别在提权脚本里测出口", source="t", kind="lesson")
+        loaded = pm.load()
+        self.assertEqual(loaded.count, 2)
+        self.assertIn("测出口", loaded.rules)
+        self.assertNotIn("宿主机", loaded.rules)
+        with self.assertRaises(ValueError):
+            pm.add("一次性经历", source="t", kind="episode")
+
+    def test_replaces_swaps_old_entries_for_one(self) -> None:
+        pm.add("甲机器是宿主机", source="t", kind="fact")
+        pm.add("甲机器验收要看容器", source="t")
+        pm.add("无关的一条", source="t")
+        with self.assertRaises(ValueError):  # 有一条对不上：什么都不动
+            pm.add("合并后的", source="t", replaces=["甲机器是宿主机", "没有这一条"])
+        self.assertEqual(pm.load().count, 3)
+        pm.add("甲机器是宿主机，验收要看容器", source="t", kind="fact",
+               replaces=["甲机器是宿主机", "甲机器验收要看容器"])
+        self.assertEqual([pm.shown(r) for r in pm.entries()], ["无关的一条", "甲机器是宿主机，验收要看容器"])
+        pm.add("甲机器是宿主机，验收要看容器", source="t", kind="lesson",  # 原文不变只改类别
+               replaces=["甲机器是宿主机，验收要看容器"])
+        self.assertIn("宿主机", pm.load().rules)
+
+    def test_replaces_reaches_across_scopes(self) -> None:
+        pm.add("只在这个仓库", source="t", project="/repo")
+        with self.assertRaises(ValueError):  # 不在这个项目的会话里，看不到也就动不了
+            pm.add("改成处处都守", source="t", replaces=["只在这个仓库"])
+        pm.add("改成处处都守", source="t", replaces=["[本项目] 只在这个仓库"], visible="/repo")
+        self.assertEqual([pm.shown(r) for r in pm.entries(project="/repo")], ["改成处处都守"])
+
     def test_forget_out_of_range(self) -> None:
         with self.assertRaises(ValueError):
             pm.forget(1)
@@ -109,6 +159,33 @@ class EditTest(StoreCase):
         self.assertEqual(pm.load().count, 1)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             memory_command(["--owner", "other", "add", "x"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(memory_command(["--project", "/repo", "add", "--kind", "fact", "本仓库的事实"]), 0)
+        self.assertEqual(pm.load().count, 1)
+        self.assertEqual(pm.load(project="/repo").rules.count("- "), 1)
+
+    def test_command_line_says_why_it_cannot_write(self) -> None:
+        """会话沙箱里跑这条命令写不进工作区外的库：要说出原因和该走的路，不是一句「失败」。"""
+        def refuse(*args, **kwargs):
+            try:
+                raise sqlite3.OperationalError("attempt to write a readonly database")
+            except sqlite3.Error as exc:
+                raise StateError(f"State database operation failed ({exc}); original file retained") from exc
+        err = io.StringIO()
+        with mock.patch.object(pm, "add", refuse), contextlib.redirect_stderr(err):
+            self.assertEqual(memory_command(["add", "x"]), 2)
+        for word in ("readonly", str(self.path), "remember", "/memory add"):
+            self.assertIn(word, err.getvalue())
+
+    def test_database_error_carries_the_cause(self) -> None:
+        pm.add("先建库", source="t")
+        self.path.chmod(0o400)
+        self.addCleanup(self.path.chmod, 0o600)
+        if os.access(self.path, os.W_OK):
+            self.skipTest("这个平台或用户不受只读位约束")
+        with self.assertRaises(StateError) as caught:
+            pm.add("写不进去", source="t")
+        self.assertIn("readonly", str(caught.exception))
 
 
 class StartupTest(StoreCase):
@@ -119,6 +196,20 @@ class StartupTest(StoreCase):
         self.assertIn("已载入 1 条", cli.load_personal_memory(config))
         self.assertIn("用 unittest", config.personal_memory)
         self.assertIn("用 unittest", config.memory_rules)
+        self.assertTrue(config.memory_tool)
+        self.assertEqual(config.memory_project, pm.project_key(self.path.parent))
+        self.assertNotIn("整理", cli.load_personal_memory(config))
+        for index in range(5):
+            pm.add(f"{index}" + "占" * 280, source="t")
+        self.assertIn("整理一下记忆", cli.load_personal_memory(config))
+
+    def test_project_entries_follow_the_workspace(self) -> None:
+        config = Config(base_url="http://x", model="m", workspace=self.path.parent)
+        pm.add("本仓库用 unittest", source="t", project=pm.project_key(self.path.parent))
+        pm.add("别的仓库的", source="t", project="/elsewhere")
+        cli.load_personal_memory(config)
+        self.assertIn("[本项目] 本仓库用 unittest", config.personal_memory)
+        self.assertNotIn("别的仓库", config.personal_memory)
 
     def test_switch_off(self) -> None:
         pm.add("用 unittest", source="t")
@@ -158,6 +249,102 @@ class StartupTest(StoreCase):
         agent.config.enable_memory = False
         slash("/memory add 关着时记的")
         self.assertEqual(agent.config.memory_rules, "")
+
+    def test_slash_project_scope(self) -> None:
+        said: list[dict] = []
+        config = Config(base_url="http://x", model="m", workspace=self.path.parent, memory_project="/repo")
+        agent = SimpleNamespace(session_log=None, _record=said.append, config=config)
+
+        def slash(line: str) -> str:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.handle_slash(agent, line)
+            return out.getvalue()
+        self.assertIn("只在这个项目", slash("/memory add --project 本仓库用 unittest"))
+        self.assertIn("1. [本项目] 本仓库用 unittest", slash("/memory"))
+        self.assertIn("[本项目] 本仓库用 unittest", config.personal_memory)
+        self.assertEqual(pm.load().count, 0)
+        self.assertIn("已删除", slash("/memory forget 1"))
+        self.assertEqual(pm.load(project="/repo").count, 0)
+
+
+class RememberToolTest(StoreCase, AgentTestCase):
+    """模型的 remember：只在终端主会话有，每次都要用户看着原文确认。"""
+
+    def setUp(self) -> None:
+        AgentTestCase.setUp(self)
+        StoreCase.setUp(self)
+        self.config.memory_tool = True
+        self.config.memory_project = "/repo"
+        self.asked: list = []
+
+    def remember(self, args: dict, *, approve: bool = True, **kwargs) -> str:
+        def approver(name, call_args):
+            self.asked.append((name, call_args.get("text")))
+            return approve
+        agent = self.build([tool_turn("c1", "remember", args), text_turn("好")], approver=approver, **kwargs)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.send("记一下")
+        self.agent = agent
+        (result,) = [m for m in agent.messages if m["role"] == "tool"]
+        return result["content"]
+
+    def test_only_where_the_entry_point_turned_it_on(self) -> None:
+        agent = self.build([])
+        self.assertIsNotNone(agent.toolbox.get("remember"))
+        self.assertIn("直接调用 remember", agent.messages[0]["content"])
+        self.config.memory_tool = False
+        agent = self.build([])
+        self.assertIsNone(agent.toolbox.get("remember"))
+        self.assertNotIn("remember", agent.messages[0]["content"])
+        self.config.memory_tool = True
+        agent = self.build([], allow_explore=False)  # 子 agent 不替用户记事
+        self.assertIsNone(agent.toolbox.get("remember"))
+        self.assertNotIn("remember", agent.messages[0]["content"])
+
+    def test_saves_after_the_user_confirms_even_when_everything_else_is_automatic(self) -> None:
+        self.assertTrue(self.config.auto_approve)
+        result = self.remember({"text": "别在提权脚本里测出口", "kind": "lesson"})
+        self.assertEqual(self.asked, [("remember", "别在提权脚本里测出口")])
+        self.assertIn("已记住", result)
+        self.assertEqual([r.candidate.kind for r in pm.entries()], ["lesson"])
+        #  本会话之后的委托、/clear 重建的提示都按新的来
+        self.assertIn("测出口", self.agent.config.memory_rules)
+        self.assertIn("测出口", self.agent.config.personal_memory)
+
+    def test_refusal_saves_nothing(self) -> None:
+        self.remember({"text": "模型自己想记的", "kind": "preference"}, approve=False)
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(pm.entries(), [])
+
+    def test_unattended_never_writes(self) -> None:
+        self.config.unattended = True
+        self.assertIn("ERROR", self.remember({"text": "没人看过", "kind": "preference"}))
+        self.assertEqual(pm.entries(), [])
+
+    def test_project_scope_and_replaces(self) -> None:
+        self.assertIn("已记住", self.remember({"text": "本仓库用 unittest", "kind": "fact", "scope": "project"}))
+        self.assertEqual(pm.load().count, 0)
+        self.assertIn("[本项目] 本仓库用 unittest", self.agent.config.personal_memory)
+        result = self.remember({"text": "测试一律用 unittest", "kind": "preference",
+                                "replaces": ["[本项目] 本仓库用 unittest"]})
+        self.assertIn("现有 1 条", result)
+        self.assertEqual([pm.shown(r) for r in pm.entries(project="/repo")], ["测试一律用 unittest"])
+
+    def test_bad_input_is_an_error_not_a_crash(self) -> None:
+        for args in ({"text": "", "kind": "preference"}, {"text": "x", "kind": "episode"},
+                     {"text": "x", "kind": "fact", "scope": "team"}, {"text": "x", "kind": "fact", "replaces": "x"},
+                     {"text": "x", "kind": "fact", "replaces": ["没有这条"]}):
+            with self.subTest(args=args):
+                self.assertIn("ERROR", self.remember(args))
+        self.assertEqual(pm.entries(), [])
+
+    def test_confirmation_shows_the_whole_text_and_what_it_replaces(self) -> None:
+        from xiaoyu import ui
+        text = "字" * 200
+        summary = ui.tool_summary("remember", {"text": text, "kind": "lesson", "replaces": ["旧的一条"]})
+        self.assertIn(text, summary)
+        self.assertIn("旧的一条", summary)
 
 
 class PromptTest(AgentTestCase):

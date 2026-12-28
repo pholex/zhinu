@@ -481,6 +481,10 @@ class Config:
     personal_memory: str = ""
     #  其中的规矩（偏好与经验，不含事实），接在每个子 agent 的 system prompt 后面
     memory_rules: str = ""
+    #  这场会话的项目记忆归在哪个名下（仓库根路径），同样由终端入口填
+    memory_project: str = ""
+    #  给不给模型 remember 工具。只有终端入口打开：那里有人在场，能看着原文点头
+    memory_tool: bool = False
     #  是否登记进本机会话表、并接收其它会话投来的消息（见 peers.py）。
     #  只在交互模式生效。**--yolo 下默认关闭**：无人值守 + 可被本机任意进程
     #  投喂指令，两者叠加才是真风险；要开就显式 XIAOYU_ENABLE_PEERS=1。

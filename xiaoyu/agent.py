@@ -24,7 +24,8 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
-from . import surrogates
+from . import personal_memory, surrogates
+from ._state_db import StateError
 from . import (
     background,
     command_check,
@@ -361,6 +362,16 @@ SYSTEM_STYLE = """回答风格：一律用中文，包括中间的过程说明�
 前面给过的状态不再重列。"""
 
 SYSTEM_PROMPT = f"{SYSTEM_IDENTITY}\n\n{SYSTEM_HARNESS_RULES}\n\n{SYSTEM_STYLE}"
+
+#  remember 工具的用法。单独成段、不写进 SYSTEM_HARNESS_RULES：只有终端主会话挂这个
+#  工具，别的入口（一次性、服务、嵌入）的核心提示一个字都不该因它而变
+MEMORY_TOOL_RULES = """
+
+记忆（remember）：
+- 用户要你记住一件事时直接调用 remember，不必去找命令行入口。一件事一条，一两句话，
+  写成以后的会话单独看也看得懂的样子。用户只在这一次做的选择不写成「优先」「一律」；
+  成套的操作步骤提议写进技能或 playbook，不进记忆。
+- 用户要你整理记忆时，用 replaces 把重复、过长、过时的换成更短的一条，一次只动一处。"""
 
 #  运行纪律里只在某个工具在场时才成立的片段：（工具名, 原文片段）。工具不在
 #  这场会话的清单里（子 agent、关掉了检索委托或计划、宿主给的只读工具集），
@@ -1915,6 +1926,49 @@ class Agent:
                     requires_approval=False,
                 )
             )
+        #  remember：用户说「记一下」时模型该走的路。没有它的时候，模型只能去翻命令行，
+        #  再从沙箱里写工作区外的记忆库——多绕几次请求，还要用户为升权点一次头。
+        #  只挂在主会话上（子 agent 不替用户记事），且每次都要用户看着原文确认
+        #  （见 _execute_tool 的 must_confirm）：载入时这些话是以「用户确认过」的身份出现的。
+        if allow_explore and config.memory_tool:
+            self.toolbox.register(
+                Tool(
+                    name="remember",
+                    description=(
+                        "把一句话记进用户的个人记忆，以后每场终端会话开场都带上。用户会先看到原文"
+                        "再决定，所以写你有把握的、短的。不要记密钥、密码。"
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": f"要记的话，一件事，不超过 {personal_memory.ENTRY_CAP} 字",
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": list(personal_memory.KINDS),
+                                "description": (
+                                    "preference = 用户要你今后照做的规矩；lesson = 踩过的坑；"
+                                    "fact = 关于环境或项目的事实（不带给子 agent）"
+                                ),
+                            },
+                            "scope": {
+                                "type": "string",
+                                "enum": ["global", "project"],
+                                "description": "global = 每场都带；project = 只在当前仓库里的会话带。默认 global",
+                            },
+                            "replaces": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "这一条要顶替的旧记忆，照抄原文；合并、改短、改类别时用",
+                            },
+                        },
+                        "required": ["text", "kind"],
+                    },
+                    handler=self._remember,
+                )
+            )
         #  声明式 subagent（agents/*.toml）：挂成与 explore
         #  同形态的委托工具。allow_explore 兼作"不套娃"闸门——子 agent 不再挂
         if nesting_ok and config.enable_agents:
@@ -2113,6 +2167,8 @@ class Agent:
             return self._allow_explore and self.config.enable_explore
         if name == "update_plan":
             return self.config.enable_plan
+        if name == "remember":
+            return self._allow_explore and self.config.memory_tool
         return False
 
     def _system_segments(
@@ -2178,6 +2234,8 @@ class Agent:
                     f"先完整阅读随包分发的扩展指南再动手：{extending_doc}",
                 )
             )
+        if self._prompt_tool_available("remember"):
+            segments.append(("记忆工具", MEMORY_TOOL_RULES))
         #  个人记忆排在项目指令前面：项目自己的约定更具体，放在后面更靠近任务
         if self.config.personal_memory:
             segments.append(("个人记忆", self.config.personal_memory))
@@ -5151,6 +5209,34 @@ class Agent:
             ensure_ascii=False,
         )
 
+    def _remember(self, text: Any = "", kind: Any = "preference", scope: Any = "global",
+                  replaces: Any = None, **extra: Any) -> str:
+        """remember 的 handler：写库，再让本会话之后的委托与 /clear 都按新的来。"""
+        if extra:
+            return f"ERROR: remember 不接受这些字段：{', '.join(extra)}。"
+        if self.config.unattended:
+            return "ERROR: 无人值守时不写个人记忆：没有人看过原文。把想记的话写进交付说明，由用户决定。"
+        if scope not in ("global", "project"):
+            return "ERROR: scope 只能是 global 或 project。"
+        if replaces is not None and not (isinstance(replaces, list) and all(isinstance(i, str) for i in replaces)):
+            return "ERROR: replaces 必须是字符串数组，每项照抄一条现有记忆的原文。"
+        project = self.config.memory_project
+        if scope == "project" and not project:
+            return "ERROR: 这场会话没有项目作用域，只能记成 global。"
+        path = getattr(self.session_log, "path", None)
+        try:
+            personal_memory.add(
+                str(text or ""), kind=str(kind), project=project if scope == "project" else "",
+                replaces=tuple(replaces or ()), visible=project,
+                source=f"remember {path.stem if path else ''}".strip())
+            loaded = personal_memory.load(project=project)
+        except (OSError, ValueError, StateError) as exc:
+            return f"ERROR: 没记成：{exc}"
+        if self.config.enable_memory:
+            self.config.personal_memory, self.config.memory_rules = loaded.text, loaded.rules
+        tail = "" if self.config.enable_memory else "；载入已关（XIAOYU_ENABLE_MEMORY=0），以后的会话不会带上"
+        return f"已记住，现有 {loaded.count} 条，共 {loaded.used}/{personal_memory.BUDGET} 字{tail}"
+
     def _new_context(self, notes: Any = "", **extra: Any) -> str:
         """new_context 的 handler：只登记请求，换窗口在本批工具结果入历史后进行。"""
         if extra:
@@ -7106,7 +7192,9 @@ class Agent:
         asked_by_rule = decision == "ask" and deny_rule is not None
         asked = False
         must_confirm = not self.config.unattended and (
-            name in {"exit_plan_mode", "task_input"}
+            #  remember：写进去的话以后以「用户确认过」的身份每场载入，确认不能被
+            #  auto 档、allow 规则或 --yolo 代劳
+            name in {"exit_plan_mode", "task_input", "remember"}
             or (name == "bash" and bool(args.get("interactive")))
             or (name == "bash" and bool(str(args.get("sandbox_permissions", "") or "").strip()))
             or guarded is not None

@@ -244,6 +244,8 @@ _SUMMARY_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
     "browser": (("action", ""), ("url", ""), ("selector", ""), ("key", "")),
     "computer_use": (("action", ""), ("app", "→ "), ("element", "#"), ("text", ""), ("key", ""), ("name", "")),
     "kill_task": (("task_id", ""),),
+    #  确认框里要看得到全文和被顶替的旧条目：这是用户确认记忆内容的唯一机会
+    "remember": (("text", ""), ("kind", "· "), ("scope", "· "), ("replaces", "· 顶替旧条目：")),
 }
 
 
