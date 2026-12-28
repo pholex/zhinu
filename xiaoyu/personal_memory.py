@@ -125,6 +125,11 @@ def load(path: Path | None = None, project: str = "") -> Loaded:
                   RULES_LEAD + "\n".join(rules) if rules else "", used)
 
 
+def overflow(text: str) -> int:
+    """这一条超出单条上限多少字；没超是 0。"""
+    return max(0, len(_line(text)) - ENTRY_CAP)
+
+
 def add(text: str, *, source: str, path: Path | None = None, kind: str = "preference",
         project: str = "", replaces: Sequence[str] = (), visible: str = "") -> MemoryRecord:
     """用户确认要记的一句话，直接生效。调用方负责让用户看过原文。

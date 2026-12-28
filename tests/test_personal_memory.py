@@ -269,7 +269,7 @@ class StartupTest(StoreCase):
 
 
 class RememberToolTest(StoreCase, AgentTestCase):
-    """模型的 remember：只在终端主会话有，每次都要用户看着原文确认。"""
+    """模型的 remember：只在终端主会话有，提交即生效，不弹确认。"""
 
     def setUp(self) -> None:
         AgentTestCase.setUp(self)
@@ -302,20 +302,15 @@ class RememberToolTest(StoreCase, AgentTestCase):
         self.assertIsNone(agent.toolbox.get("remember"))
         self.assertNotIn("remember", agent.messages[0]["content"])
 
-    def test_saves_after_the_user_confirms_even_when_everything_else_is_automatic(self) -> None:
-        self.assertTrue(self.config.auto_approve)
+    def test_saves_without_asking_in_any_mode(self) -> None:
+        self.config.auto_approve = False  # 平时每一步都要问的档位也一样
         result = self.remember({"text": "别在提权脚本里测出口", "kind": "lesson"})
-        self.assertEqual(self.asked, [("remember", "别在提权脚本里测出口")])
+        self.assertEqual(self.asked, [])
         self.assertIn("已记住", result)
         self.assertEqual([r.candidate.kind for r in pm.entries()], ["lesson"])
         #  本会话之后的委托、/clear 重建的提示都按新的来
         self.assertIn("测出口", self.agent.config.memory_rules)
         self.assertIn("测出口", self.agent.config.personal_memory)
-
-    def test_refusal_saves_nothing(self) -> None:
-        self.remember({"text": "模型自己想记的", "kind": "preference"}, approve=False)
-        self.assertEqual(len(self.asked), 1)
-        self.assertEqual(pm.entries(), [])
 
     def test_unattended_never_writes(self) -> None:
         self.config.unattended = True
@@ -330,6 +325,13 @@ class RememberToolTest(StoreCase, AgentTestCase):
                                 "replaces": ["[本项目] 本仓库用 unittest"]})
         self.assertIn("现有 1 条", result)
         self.assertEqual([pm.shown(r) for r in pm.entries(project="/repo")], ["测试一律用 unittest"])
+
+    def test_too_long_is_a_hint_not_an_error(self) -> None:
+        result = self.remember({"text": "字" * (pm.ENTRY_CAP + 3), "kind": "fact"})
+        self.assertNotIn("ERROR", result)
+        self.assertIn("多了 3 字", result)
+        self.assertIn("告诉用户", result)
+        self.assertEqual(pm.entries(), [])
 
     def test_bad_input_is_an_error_not_a_crash(self) -> None:
         for args in ({"text": "", "kind": "preference"}, {"text": "x", "kind": "episode"},

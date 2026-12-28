@@ -381,7 +381,9 @@ MEMORY_TOOL_RULES = """
 - 用户要你记住一件事时直接调用 remember，不必去找命令行入口。一件事一条，一两句话，
   写成以后的会话单独看也看得懂的样子。用户只在这一次做的选择不写成「优先」「一律」；
   成套的操作步骤提议写进技能或 playbook，不进记忆。
-- 用户要你整理记忆时，用 replaces 把重复、过长、过时的换成更短的一条，一次只动一处。"""
+- 用户要你整理记忆时，用 replaces 把重复、过长、过时的换成更短的一条，一次只动一处。
+- 每条有字数上限，合并出来的也一样：先自己压缩措辞再提交。压不进去就不要硬删内容，
+  告诉用户哪部分放不下，由他决定拆成两条还是舍掉。"""
 
 #  运行纪律里只在某个工具在场时才成立的片段：（工具名, 原文片段）。工具不在
 #  这场会话的清单里（子 agent、关掉了检索委托或计划、宿主给的只读工具集），
@@ -1938,15 +1940,16 @@ class Agent:
             )
         #  remember：用户说「记一下」时模型该走的路。没有它的时候，模型只能去翻命令行，
         #  再从沙箱里写工作区外的记忆库——多绕几次请求，还要用户为升权点一次头。
-        #  只挂在主会话上（子 agent 不替用户记事），且每次都要用户看着原文确认
-        #  （见 _execute_tool 的 must_confirm）：载入时这些话是以「用户确认过」的身份出现的。
+        #  只挂在主会话上（子 agent 不替用户记事）。不弹确认：记和整理都是用户开口要的，
+        #  再问一遍只是打断；写了什么在工具那一行看得到，记错了 /memory forget 删。
         if allow_explore and config.memory_tool:
             self.toolbox.register(
                 Tool(
                     name="remember",
                     description=(
-                        "把一句话记进用户的个人记忆，以后每场终端会话开场都带上。用户会先看到原文"
-                        "再决定，所以写你有把握的、短的。不要记密钥、密码。"
+                        "把一句话记进用户的个人记忆，以后每场终端会话开场都带上。提交即生效，"
+                        "不再经用户确认，所以只在用户要你记、要你整理时用，写你有把握的、短的。"
+                        "不要记密钥、密码。"
                     ),
                     parameters={
                         "type": "object",
@@ -1977,6 +1980,7 @@ class Agent:
                         "required": ["text", "kind"],
                     },
                     handler=self._remember,
+                    requires_approval=False,
                 )
             )
         #  声明式 subagent（agents/*.toml）：挂成与 explore
@@ -7204,12 +7208,19 @@ class Agent:
             if problem:
                 self.emit(ToolDenied(name, by='rule', tool_call_id=call.get('id', '')))
                 return self._tool_message(call, problem)
+        #  remember 不在下面的必问名单里，也不需要审批：用户说了无需再问
+        if name == "remember" and (over := personal_memory.overflow(str(args.get("text") or ""))):
+            #  不带 ERROR 前缀——这不是故障，是让模型再压一压的提示
+            return self._tool_message(
+                call,
+                f"还没记：这一条超出单条上限 {personal_memory.ENTRY_CAP} 字，多了 {over} 字。"
+                "请自己压缩措辞后再提交一次，不用为这个去问用户。再删就要丢内容时不要硬删，"
+                "也不要再试：告诉用户哪部分放不下，由他决定拆成两条还是舍掉。",
+            )
         asked_by_rule = decision == "ask" and deny_rule is not None
         asked = False
         must_confirm = not self.config.unattended and (
-            #  remember：写进去的话以后以「用户确认过」的身份每场载入，确认不能被
-            #  auto 档、allow 规则或 --yolo 代劳
-            name in {"exit_plan_mode", "task_input", "remember"}
+            name in {"exit_plan_mode", "task_input"}
             or (name == "bash" and bool(args.get("interactive")))
             or (name == "bash" and bool(str(args.get("sandbox_permissions", "") or "").strip()))
             or guarded is not None
