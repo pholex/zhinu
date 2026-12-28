@@ -10,7 +10,7 @@
    ``request`` 事件累加），按单价表折算费用，并把事件流转成 ATIF 轨迹。
 
 模型写成 ``provider/model``：``gateway/deepseek-flash``（OpenAI 兼容网关，读宿主的
-``XIAOYU_BASE_URL`` / ``XIAOYU_API_KEY``）或 ``anthropic/claude-sonnet-5-5`` 这类直连。
+``XIAOYU_BASE_URL`` / ``XIAOYU_API_KEY``）或 ``anthropic/claude-sonnet-5-6`` 这类直连。
 密钥只在 ``run()`` 时从宿主环境读，不进生成的 harbor 配置文件。
 """
 

@@ -337,8 +337,11 @@ PRESETS: dict[str, Preset] = {
         #  low~max 五档 effort、thinking 默认开——本层从不发 thinking 参数，正好兼容）；
         #  ⚠️ 这两个型号本机尚未逐项实测（tool_use / 收图），实测后如有出入再订正。
         #  上一代 claude-haiku-4-5 不内置（不等于不能用：网关通配仍能转发），
-        #  config.CONTEXT_WINDOWS 里它的 200K 例外因此保留
-        models=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+        #  config.CONTEXT_WINDOWS 里它的 200K 例外因此保留。
+        #  2026-12-28：opus / sonnet 由 5.5 滚动替换为 5.6。messages.py 的能力清单按
+        #  claude-opus-5 / claude-sonnet-5 前缀匹配，新型号自动落进去；
+        #  ⚠️ 这两个 5.6 型号本机尚未逐项实测（tool_use / 收图），实测后如有出入再订正。
+        models=("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"),
         key_envs=("ANTHROPIC_API_KEY",),
         label="直连 anthropic",
         #  2026-09-29 换代 5 → 5.5（滚动替换），实测两个型号 tool_use / 收图（纯绿）均通。

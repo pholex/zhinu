@@ -39,7 +39,7 @@ DEEPSEEK_API_KEY=... / ANTHROPIC_API_KEY=... / OPENAI_API_KEY=... / GEMINI_API_K
 # Bedrock：XIAOYU_BEDROCK_REGION + AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY，并加 --extras bedrock
 ```
 
-模型写成 `provider/model`：`gateway/deepseek-flash`、`anthropic/claude-sonnet-5-5`、
+模型写成 `provider/model`：`gateway/deepseek-flash`、`anthropic/claude-sonnet-5-6`、
 `deepseek/deepseek-flash`、`bedrock/global.amazon.ergo-1.0`……
 容器里只注册这一家 provider（`XIAOYU_PROVIDERS=<provider>`），摘要与 explore 子 agent
 也用同一个模型，不降级——横评要的是单一模型的成绩。
@@ -52,7 +52,7 @@ DEEPSEEK_API_KEY=... / ANTHROPIC_API_KEY=... / OPENAI_API_KEY=... / GEMINI_API_K
 
 # 指定 wheel（比如要测某个历史版本）、换模型
 ./evals/harbor/cmd.py run --wheel dist/xiaoyu_agent-0.60.0-py3-none-any.whl \
-  --model anthropic/claude-sonnet-5-5 --job-name sonnet55-full
+  --model anthropic/claude-sonnet-5-6 --job-name sonnet56-full
 
 # 点名任务（任务名见 harbor 注册表 / show 的 task 列）
 ./evals/harbor/cmd.py run --tasks build-pov-ray,circuit-fibsqrt --job-name two

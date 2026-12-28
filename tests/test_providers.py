@@ -503,13 +503,13 @@ class TestOrderAndKeys(ProviderTestCase):
             registry = providers.build(config(base_url=""))
         self.assertEqual([p.name for p in registry.providers], ["anthropic", "openai"])
         self.assertEqual(registry.resolve("gpt-6.2-sol").provider, "openai")
-        self.assertEqual(registry.resolve("claude-opus-5-5").provider, "anthropic")
+        self.assertEqual(registry.resolve("claude-opus-5-6").provider, "anthropic")
         for model in ("claude-fable-5-2", "claude-haiku-5-5", "gpt-6.3-astra"):
             self.assertIn(model, [m for p in registry.providers for m in p.models])
         #  排序即展示顺序：按能力从高到低
         self.assertEqual(
             providers.PRESETS["anthropic"].models,
-            ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+            ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"),
         )
 
     def test_openai_client_speaks_responses_protocol(self) -> None:
@@ -523,7 +523,7 @@ class TestOrderAndKeys(ProviderTestCase):
                 registry.client("openai").protocol_for("gpt-6.2-sol"), "responses"
             )
             anthropic = registry.client("anthropic")
-            self.assertEqual(anthropic.protocol_for("claude-opus-5-5"), "anthropic")
+            self.assertEqual(anthropic.protocol_for("claude-opus-5-6"), "anthropic")
             self.assertIsInstance(anthropic._inner, openai.OpenAI)
 
     def test_deepseek_flash_stays_on_chat(self) -> None:
@@ -834,7 +834,7 @@ class TestBedrock(ProviderTestCase):
             self.assertEqual((route.provider, route.model), ("bedrock", name))
         #  裸名仍归 anthropic 直连/网关，Bedrock 不抢
         with self.assertRaises(UnknownModel):
-            registry.resolve("claude-opus-5-5")
+            registry.resolve("claude-opus-5-6")
 
     def test_factory_builds_sigv4_client_not_api_key_client(self) -> None:
         with isolated_env({"XIAOYU_BEDROCK_REGION": "ap-northeast-1"}):
