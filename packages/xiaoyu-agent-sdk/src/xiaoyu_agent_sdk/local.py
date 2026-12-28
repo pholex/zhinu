@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
+from typing import Literal, cast
 
 from .types import ConfigurationError, ModelOptions
 
@@ -81,5 +82,7 @@ def _resolve(name: str, config) -> ModelOptions:
             "ModelOptions cannot carry that. Pass ModelOptions(client=...) or pick another route."
         )
     vision = provider.sees_images(model) or providers._vision_override(name)
-    return ModelOptions(model, provider.base_url, provider.api_key, protocol,
+    # The Google protocol was rejected above; what remains is what ModelOptions accepts.
+    wire = cast(Literal["chat", "responses", "anthropic"], protocol)
+    return ModelOptions(model, provider.base_url, provider.api_key, wire,
                         request_timeout=config.request_timeout, vision=vision)
