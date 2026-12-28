@@ -340,7 +340,8 @@ PRESETS: dict[str, Preset] = {
         #  config.CONTEXT_WINDOWS 里它的 200K 例外因此保留。
         #  2026-12-28：opus / sonnet 由 5.5 滚动替换为 5.6。messages.py 的能力清单按
         #  claude-opus-5 / claude-sonnet-5 前缀匹配，新型号自动落进去；
-        #  ⚠️ 这两个 5.6 型号本机尚未逐项实测（tool_use / 收图），实测后如有出入再订正。
+        #  同日经直连实测两个 5.6 型号：tool_use（read_file 往返两次请求）与收图
+        #  （四象限红 / 绿 / 蓝 / 黄全中）均通，第二次请求起前缀缓存命中。
         models=("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"),
         key_envs=("ANTHROPIC_API_KEY",),
         label="直连 anthropic",
