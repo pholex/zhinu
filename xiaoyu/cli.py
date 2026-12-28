@@ -47,6 +47,7 @@ from .session_log import (
     load_system_prompt,
     looks_like_session_id,
     open_named,
+    ran_auto_approved,
     rename_session,
     turn_starts,
     usage_digest,
@@ -910,6 +911,21 @@ def split_resume_positionals(first: str | None, rest: list[str]) -> tuple[int | 
     return None, [first, *rest]
 
 
+def yolo_dropped_notice(source: Path, config: Config) -> str:
+    """接回的会话原先带着全放行、这次没带：说一句，免得"上次不问、这次怎么问了"。
+
+    放行开关刻意不跟着会话继承——它是对这一次运行的授权，不是会话的属性；
+    但变了要让人知道，并给出沿用的写法。没变、读不出来都回空串。
+    """
+    if config.auto_approve or not ran_auto_approved(source):
+        return ""
+    return (
+        "原会话是带 --yolo 跑的，这次没带：自动档放行范围之外的操作"
+        "（比如改工作区之外的文件）会重新问你。"
+        "要沿用，退出后接回本会话时加上 --yolo。"
+    )
+
+
 def resume_hint(agent: Agent) -> str:
     """开场与退出时的一行：接回本会话的完整命令，复制即用。
 
@@ -1730,6 +1746,8 @@ def resume_command(argv: list[str]) -> int:
     if hint := resume_hint(agent):
         #  恢复写进的是新文件：下次要接的是这一份（它自包含，接得上之前的全部）
         print(ui.secondary(hint))
+    if dropped := yolo_dropped_notice(chosen.path, config):
+        print(ui.warning(dropped))
     #  回放最近几轮补进 scrollback（重建 turn 喂同一个
     #  渲染器），恢复后不再两眼一抹黑（/resume 切会话共用同一条路径）
     replay_recent(agent, loaded)

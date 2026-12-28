@@ -1214,6 +1214,32 @@ def turn_starts(
     return starts
 
 
+def ran_auto_approved(path: Path) -> bool:
+    """这份会话是不是带着全放行（--yolo）跑的；读不了按不是算。
+
+    认两种痕迹：开场的 auto_approve 前言事件；以及本机制落地前的存量文件里，
+    任何一条凭全放行过审的 approval 记录（那样的会话只有真放行过才认得出）。
+    """
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                if AUTO_APPROVE_EVENT not in raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("event") == AUTO_APPROVE_EVENT:
+                    return True
+                if record.get("event") == "approval" and record.get("via") == AUTO_APPROVE_EVENT:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def last_model(path: Path) -> str:
     """会话文件里最后生效的模型；读不出来回空串（调用方保持现配置即可）。
 
@@ -1365,6 +1391,8 @@ class LoadedMessages(list):
 
 
 SYSTEM_PROMPT_EVENT = "system_prompt"
+#  全放行（--yolo）的开场留痕；approval 记录的 via 用的也是这个词
+AUTO_APPROVE_EVENT = "auto_approve"
 
 
 def load_system_prompt(path: Path) -> str | None:

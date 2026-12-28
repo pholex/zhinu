@@ -2137,10 +2137,20 @@ class Agent:
 
     def _log_guardrails(self) -> None:
         """放开了护栏的会话在前言里留痕：事后审计能分辨"这一跑是无护栏的"。
-        只记新加的开关与预设（--yolo 本来就在启动行上，且横幅每次都喊）。"""
+
+        全放行（--yolo）单记一条：启动行不进会话文件，接回会话时要靠它判断
+        "原来不问、这次会问"并提醒一句（见 session_log.ran_auto_approved）。"""
         config = self.config
         if self.session_log is None:
             return
+        if config.auto_approve:
+            from .session_log import AUTO_APPROVE_EVENT
+
+            #  留痕出错不能连累启动：宿主自带的日志对象未必有前言这条通道
+            try:
+                self.session_log.preamble(AUTO_APPROVE_EVENT)
+            except Exception:  # noqa: BLE001
+                pass
         if config.unguarded or not config.hardline or config.unattended:
             from . import guardrails
 
@@ -7230,13 +7240,14 @@ class Agent:
         #  auto 档：沙箱兜得住的那部分免确认（工作区内改文件、沙箱内跑命令）。
         #  写成 `not must_confirm and …` 而不是指望 exit_plan_mode 恰好不在
         #  auto 白名单里——bypass-immune 这种承诺不该靠巧合成立。
+        outside = self.toolbox.outside_workspace(args)
         auto_ok = (
             not must_confirm
             and self._step_mode() == modes.AUTO
             and modes.auto_approves(
                 name,
                 args,
-                outside_workspace=self.toolbox.outside_workspace(args),
+                outside_workspace=outside,
                 sandbox_ready=self.sandbox_ready(),
             )
         )
@@ -7251,6 +7262,15 @@ class Agent:
             and (must_confirm or not self.config.auto_approve)
         ):
             asked = True
+            #  路径越界是 auto 档里最常见的"别的都自动跑、偏偏这一笔要问"：不说原因，
+            #  人看到的就是一个没头没尾的确认框（可执行配置那一类已有自己的说明）
+            outside_note = ""
+            if guarded is None and outside:
+                outside_note = "路径在工作区之外"
+                if self._step_mode() == modes.AUTO and modes.auto_approves(
+                    name, args, outside_workspace=False, sandbox_ready=self.sandbox_ready()
+                ):
+                    outside_note += "——自动档只对工作区内的改动免确认"
             #  模型自述的调用目的：确认框上方展示，"这条命令要干嘛"不用人肉猜
             if purpose:
                 self.emit(ToolPurpose(name, purpose))
@@ -7259,6 +7279,8 @@ class Agent:
             if guarded is not None:
                 #  为什么这一笔在 auto / --yolo 下也要问，得让人看得见
                 self.emit(Notice(f"  ⚠ 要写的是可执行配置——{guarded}", "warn"))
+            if outside_note:
+                self.emit(Notice(f"  ⚠ {outside_note}", "warn"))
             if retry_push:
                 self.emit(Notice(f'上次推送 {retry_push} 未成功；本次批准将重新执行。' +
                                  push_task.review(self.config.workspace, args['command']), 'warn'))
@@ -7267,6 +7289,8 @@ class Agent:
                 notes.append(f"命中了你配置的规则「{deny_rule}」，这一步要你点头")
             if guarded is not None:
                 notes.append(f"要写的是可执行配置——{guarded}")
+            if outside_note:
+                notes.append(outside_note)
             if retry_push:
                 notes.append(f"上次推送 {retry_push} 未成功；本次批准将重新执行")
             if name == "bash":
