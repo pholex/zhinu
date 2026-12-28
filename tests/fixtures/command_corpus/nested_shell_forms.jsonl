@@ -1,0 +1,28 @@
+{"cmd": "bash -c 2>/dev/null 'rm -rf build'", "guard": "dangerous", "expect": "block", "note": "重定向插在 -c 与脚本之间"}
+{"cmd": "bash 2>/dev/null -c 'rm -rf build'", "guard": "dangerous", "expect": "block", "note": "重定向在 -c 之前"}
+{"cmd": "bash -c 2>&1 -- 'rm -rf build'", "guard": "dangerous", "expect": "block", "note": "fd 复制加 --"}
+{"cmd": "bash -c '>x rm -rf build'", "guard": "dangerous", "expect": "block", "note": "脚本正文以重定向开头"}
+{"cmd": "printf '%s' 'rm -rf build' | bash", "guard": "dangerous", "expect": "block", "note": "printf 的格式串与脚本分开写"}
+{"cmd": "echo 'rm -rf build' | sudo bash", "guard": "dangerous", "expect": "block", "note": "shell 包在 sudo 里"}
+{"cmd": "echo 'rm -rf build' | env bash", "guard": "dangerous", "expect": "block", "note": "shell 包在 env 里"}
+{"cmd": "echo 'rm -rf build' | (bash)", "guard": "dangerous", "expect": "block", "note": "shell 在子 shell 里"}
+{"cmd": "echo 'rm -rf build' | tee x | sh", "guard": "dangerous", "expect": "block", "note": "中间隔一个 tee"}
+{"cmd": "echo 'rm -rf build' |& bash", "guard": "dangerous", "expect": "block", "note": "|& 管道"}
+{"cmd": "sh<<<'rm -rf build'", "guard": "dangerous", "expect": "block", "note": "here-string 粘着写"}
+{"cmd": "bash <(echo 'rm -rf build')", "guard": "dangerous", "expect": "block", "note": "进程替换当脚本文件"}
+{"cmd": "source <(printf 'rm -rf build')", "guard": "dangerous", "expect": "block", "note": "source 进程替换"}
+{"cmd": "f () { rm -rf build; }; f", "guard": "dangerous", "expect": "block", "note": "函数名与括号之间有空格"}
+{"cmd": "f () { sudo id; }; f", "guard": "privileged", "expect": "block", "note": "同上，提权"}
+{"cmd": "case x in x)rm -rf build;;esac", "guard": "dangerous", "expect": "block", "note": "case 模式与命令粘在一起"}
+{"cmd": "coproc X { rm -rf build; }", "guard": "dangerous", "expect": "block", "note": "带名字的 coproc"}
+{"cmd": "{fd}>x rm -rf build", "guard": "dangerous", "expect": "block", "note": "让 shell 挑 fd 的重定向前缀"}
+{"cmd": ">|x rm -rf build", "guard": "dangerous", "expect": "block", "note": ">| 里的竖线不是管道"}
+{"cmd": "rm${IFS}-rf${IFS}build", "guard": "dangerous", "expect": "block", "note": "用 $IFS 代替空格"}
+{"cmd": "rm --forc build", "guard": "dangerous", "expect": "block", "note": "长选项的无歧义缩写"}
+{"cmd": "gtimeout 5 rm -rf build", "guard": "dangerous", "expect": "block", "note": "g 前缀的 GNU timeout"}
+{"cmd": "genv rm -rf build", "guard": "dangerous", "expect": "block", "note": "g 前缀的 GNU env"}
+{"cmd": "gnice -n 5 sudo id", "guard": "privileged", "expect": "block", "note": "g 前缀的 GNU nice"}
+{"cmd": "echo 'rm -rf build' | cat", "guard": "dangerous", "expect": "allow", "note": "下游不是 shell"}
+{"cmd": "diff <(echo a) <(echo b)", "guard": "dangerous", "expect": "allow", "note": "进程替换里只是普通文本"}
+{"cmd": "case $x in a) echo 1;; esac", "guard": "dangerous", "expect": "allow", "note": "普通 case"}
+{"cmd": "echo hello > out.txt 2>&1", "guard": "dangerous", "expect": "allow", "note": "普通重定向"}

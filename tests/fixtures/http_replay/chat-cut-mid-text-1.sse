@@ -1,0 +1,2 @@
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {"content": "巴黎今天的天气是"}, "finish_reason": null}]}
+

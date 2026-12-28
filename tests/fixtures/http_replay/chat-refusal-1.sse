@@ -1,0 +1,8 @@
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null, "refusal": ""}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {"refusal": "这个请求我帮不了。"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+
+data: [DONE]
+

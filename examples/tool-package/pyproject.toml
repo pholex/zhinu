@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orders-tools"
+version = "0.1.0"
+description = "Sample tool package for Xiaoyu: look up and cancel orders"
+requires-python = ">=3.12"
+# 只声明下限、不钉死：工具包跟着用户已装的 xiaoyu 走。
+# 0.99.0 是第一个提供 `from xiaoyu import Tool` 的版本。
+dependencies = ["xiaoyu-agent>=0.99.0"]
+
+# 入口名（等号左边）随意起，出现在加载失败的提示里；
+# 等号右边是 "模块路径:工厂函数"。
+[project.entry-points."xiaoyu.tools"]
+orders = "orders_tools:make_tools"
+
+[tool.setuptools.packages.find]
+where = ["src"]
