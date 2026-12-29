@@ -2258,6 +2258,37 @@ class TestStreamStyler(unittest.TestCase):
             self.assertFalse(style.bold)
             self.assertIsNone(style.color)
 
+    _OSC8 = __import__("re").compile(r"\x1b\]8;[^;]*;([^\x1b]*)\x1b\\")
+
+    def test_markdown_link_becomes_clickable_text_and_bare_url(self) -> None:
+        """[文字](网址) 不照原文打：文字与网址都挂终端超链接，网址明文留着且两边
+        有空格——原文里网址后面紧跟的 `)**，` 会被终端的网址识别一起吞进去。"""
+        url = "https://vercel.com/oauth/device?user_code=ABCD-EFGH"
+        text = f"**请先[点击这里授权登录]({url})**，授权完成后告诉我。\n"
+        for chunk in (1, 3, 7, 500):
+            with self.subTest(chunk=chunk):
+                out = self.stream(text, chunk)
+                targets = {target for target in self._OSC8.findall(out) if target}
+                self.assertEqual(targets, {url})
+                plain = self._ANSI.sub("", self._OSC8.sub("", out))
+                self.assertEqual(
+                    plain, f"● 请先点击这里授权登录 {url} ，授权完成后告诉我。\n"
+                )
+
+    def test_brackets_that_are_not_links_stay_verbatim(self) -> None:
+        text = "见 [1] 与 arr[0](x)，[没闭合的方括号\n[文字](ftp://not-http)\n"
+        for chunk in (1, 4, 500):
+            with self.subTest(chunk=chunk):
+                out = self.stream(text, chunk)
+                self.assertEqual(self._OSC8.findall(out), [])
+                self.assertEqual(self._ANSI.sub("", out), self.blocked(text))
+
+    def test_link_whose_text_is_the_url_prints_once(self) -> None:
+        url = "https://example.com/a_(b)"
+        out = self.stream(f"[{url}]({url}) 结束\n", 5)
+        plain = self._ANSI.sub("", self._OSC8.sub("", out))
+        self.assertEqual(plain, f"● {url} 结束\n")
+
     def test_unclosed_fence_and_partial_line_flush_on_end(self) -> None:
         """围栏没闭合 / 末行没换行：TextEnd 要把攒着的东西全打出来。"""
         text = "```sh\nls -la"

@@ -130,6 +130,7 @@ _DARK: dict[str, Style] = {
     #  流式正文的 markdown 渲染：行内 `代码` 与 **粗体**（标记符已去掉）；表头用 text.strong
     "text.code": Style(color=215),
     "text.strong": Style(bold=True),
+    "text.link": Style(base="cyan"),
     #  状态
     "status.success": Style(base="green"),
     "status.warning": Style(base="yellow"),
@@ -181,6 +182,7 @@ _LIGHT: dict[str, Style] = {
     "text.accent": Style(color=25),
     "text.code": Style(color=94),
     "text.strong": Style(bold=True),
+    "text.link": Style(color=25),
     "status.success": Style(color=28),
     "status.warning": Style(color=130),  # 黄→棕橙：白底上唯一能读的"警告色"
     "status.error": Style(color=124),
