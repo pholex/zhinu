@@ -211,6 +211,9 @@ class PendingApproval(_Model):
 class SessionGrants(_Model):
     tools: list[str] = Field(default_factory=list)
     commands: list[str] = Field(default_factory=list)
+    escalations: list[str] = Field(
+        default_factory=list, description="会话内已放行的沙箱升权，形如 `档位:命令键`"
+    )
 
 
 class PermissionsView(_Model):

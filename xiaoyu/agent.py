@@ -7278,7 +7278,8 @@ class Agent:
         note = ""
         #  exit_plan_mode 的审批 bypass-immune（与 deny 规则同级）：--yolo 也要问。
         #  否则 --yolo 下模型可以自行退出规划态，"用户批准后才执行"就成了空话。
-        #  沙箱升权同理（升权只认一次性的人工批准）：allow 规则说的是
+        #  沙箱升权同理（升权只认人工批准：逐次，或用户在升权确认框里对这条命令
+        #  选过「本会话都允许」——见 Permissions.escalation_granted）：allow 规则说的是
         #  "这个形状的命令在沙箱里安全"，不等于"可以不套沙箱跑"；--yolo 下
         #  自动放行升权等于模型能无声解除自己的沙箱。
         #  写可执行配置（.mcp.json / .env / .xiaoyu/ / .git/）同属这一类：这一笔
@@ -7313,10 +7314,14 @@ class Agent:
             )
         asked_by_rule = decision == "ask" and deny_rule is not None
         asked = False
+        #  升权已被会话授权覆盖：用户在这条命令的升权确认框里选过「本会话都允许」。
+        #  这一条必问就不再成立；其余必问理由（交互任务、可执行配置…）各算各的
+        escalated = name == "bash" and bool(str(args.get("sandbox_permissions", "") or "").strip())
+        escalation_granted = escalated and self.permissions.escalation_granted(name, args)
         must_confirm = not self.config.unattended and (
             name in {"exit_plan_mode", "task_input"}
             or (name == "bash" and bool(args.get("interactive")))
-            or (name == "bash" and bool(str(args.get("sandbox_permissions", "") or "").strip()))
+            or (escalated and not escalation_granted)
             or guarded is not None
             or bool(retry_push)
             or asked_by_rule
@@ -7340,6 +7345,9 @@ class Agent:
             #  的"必须问"承诺不该被一条恰好匹配的持久规则架空
             (decision != "allow" or must_confirm)
             and not auto_ok
+            #  会话授权覆盖的升权：只要没有别的必问理由就不再弹框（确认档下也一样——
+            #  否则「本会话都允许」在逐条确认的模式里兑现不了）
+            and not (escalation_granted and not must_confirm)
             and not plan_file_access
             #  ask 规则点了名的，连平时免确认的工具也要问
             and (self.toolbox.needs_approval(name, args) or (asked_by_rule and must_confirm))
@@ -7437,7 +7445,7 @@ class Agent:
 
         self._log_approval(
             call, name, args, asked=asked, plan_file=bool(plan_file_access),
-            by_rule=decision == "allow", auto_mode=auto_ok,
+            by_rule=decision == "allow" or escalation_granted, auto_mode=auto_ok,
         )
         #  PreToolUse hook：在审批之后、执行之前——审批改写过的参数也在
         #  hook 眼前（宿主 seatbelt 包装后的命令才是真正要跑的东西）

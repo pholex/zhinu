@@ -1,4 +1,5 @@
-"""审批文本的 keyless 可见面快照：普通会话授权与单次升权不能混淆。"""
+"""审批文本的 keyless 可见面快照：普通会话授权与升权的会话授权不能混淆——
+答的是哪一种，提示与落下的范围都要说得清。"""
 
 from __future__ import annotations
 
@@ -34,7 +35,12 @@ class ApprovalSnapshotTest(unittest.TestCase):
             ):
                 print(f"--- {tier or 'ordinary'} / {answer} ---")
                 self.assertTrue(make_confirm(permissions)("bash", args))
+            #  升权上答「本会话都允许」落的是升权那张表，不是「这条命令免确认」
             self.assertEqual(permissions.session_commands, set() if tier else {"ps"})
+            self.assertEqual(
+                permissions.session_escalations,
+                {("ps", tier)} if tier and answer == "a" else set(),
+            )
         actual = output.getvalue()
         golden = Path(__file__).parent / "fixtures" / "approval_scope.expected.txt"
         if os.environ.get("XIAOYU_SNAPSHOT") == "refresh":

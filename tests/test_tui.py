@@ -1350,15 +1350,32 @@ class TestTuiFrontend(AgentTestCase):
             "要升权执行这条命令吗？",
         )
 
-    def test_escalation_only_offers_one_time_approval(self) -> None:
+    def test_escalation_offers_once_or_session_but_no_persistent_rule(self) -> None:
         tui = self.make_tui()
         args = {"command": "ps -ax", "sandbox_permissions": "danger-full-access"}
         with mock.patch.object(tui, "_inline_select", return_value="once") as select:
             self.assertIs(tui.confirm("bash", args), True)
-        options = {item[0] for item in select.call_args.args[1]}
-        self.assertEqual(options, {"once", "deny", "never"})
+        options = {item[0]: item[1] for item in select.call_args.args[1]}
+        self.assertEqual(set(options), {"once", "session", "deny", "never"})
+        #  选项文案说的是后果（不套沙箱），不是档位名
+        self.assertIn("ps 不套沙箱执行", options["session"])
+        self.assertEqual(tui.permissions.session_escalations, set())
 
-    def test_escalation_text_fallback_does_not_grant_session(self) -> None:
+        with mock.patch.object(tui, "_inline_select", return_value="session"):
+            self.assertIs(tui.confirm("bash", args), True)
+        self.assertEqual(tui.permissions.session_escalations, {("ps", "danger-full-access")})
+        self.assertEqual(tui.permissions.session_commands, set())
+
+    def test_escalation_of_a_script_run_only_offers_one_time_approval(self) -> None:
+        tui = self.make_tui()
+        args = {"command": "python3 deploy.py", "sandbox_permissions": "danger-full-access"}
+        with mock.patch.object(tui, "_inline_select", return_value="once") as select:
+            self.assertIs(tui.confirm("bash", args), True)
+        options = {item[0] for item in select.call_args.args[1]}
+        self.assertNotIn("session", options)
+        self.assertNotIn("always", options)
+
+    def test_escalation_text_fallback_grants_only_the_escalation(self) -> None:
         tui = self.make_tui()
         tui._confirm_session = mock.Mock()
         tui._confirm_session.prompt.return_value = "a"
@@ -1367,7 +1384,8 @@ class TestTuiFrontend(AgentTestCase):
             self.assertIs(tui.confirm("bash", args), True)
         prompt = tui._confirm_session.prompt.call_args.args[0][0][1]
         self.assertIn("升权执行", prompt)
-        self.assertNotIn("本会话都允许", prompt)
+        self.assertIn("本会话都允许", prompt)
+        self.assertEqual(tui.permissions.session_escalations, {("ps", "danger-full-access")})
         self.assertEqual(tui.permissions.session_commands, set())
 
     def test_text_fallback_remembers_ordinary_session_grant(self) -> None:

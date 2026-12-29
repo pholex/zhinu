@@ -2683,8 +2683,9 @@ class Toolbox:
                                     "type": ["string", "null"],
                                     "enum": self._escalation_modes() + [None],
                                     "description": (
-                                        "为**这一次**调用申请更高的沙箱权限（需用户批准，"
-                                        "仅本次生效）。只在命令确实被沙箱拦截时使用，"
+                                        "为**这一次**调用申请更高的沙箱权限（需用户批准）。"
+                                        "只在命令确实被沙箱拦截、或明知它要写用户目录"
+                                        "（登录存凭证这类）时使用，"
                                         "选最窄的足够档位，必须与 justification 成对出现。"
                                     ),
                                 },
@@ -2889,7 +2890,10 @@ class Toolbox:
         note += "" if self.config.sandbox_network else "网络已禁用，联网命令会失败。"
         return note + (
             "确需更高权限时用最窄档位的 sandbox_permissions + justification "
-            "原样重试那一条命令（需用户批准，仅该次调用生效）。"
+            "原样重试那一条命令（需用户批准；用户可选只批这一次，或本会话内对这条命令都批）。"
+            "登录、初始化这类明知要把凭证或配置写进用户目录的命令（xxx login、auth、"
+            "configure、init），第一次就带升权申请，不要先在沙箱里试："
+            "用户走完浏览器授权才被拦，就得再授权一遍。"
         )
 
     def _askpass_bridge_for(self, command: str) -> askpass.AskpassBridge | None:

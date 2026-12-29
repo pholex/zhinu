@@ -1913,6 +1913,38 @@ class TestEscalationApproval(AgentTestCase):
         self.assertEqual(asked, ["bash"], "升权调用必须走人工确认")
         self.assertIn("拒绝", agent.messages[-2]["content"])
 
+    def test_session_grant_covers_later_escalations_of_the_same_command(self) -> None:
+        """用户在升权确认框里对这条命令答过「本会话都允许」：同一命令头、同一档位
+        再升权不再弹框；换一条命令照问。确认档（不靠 --yolo）下同样兑现。"""
+        asked: list[str] = []
+
+        def approver(name: str, args: dict) -> bool:
+            asked.append(str(args.get("command")))
+            return True
+
+        def escalated(call_id: str, command: str):
+            args = json.dumps({"command": command, "sandbox_permissions": "danger-full-access",
+                               "justification": "要写用户目录"})
+            return [chunk(tool_calls=[call_fragment(0, call_id, "bash", args)])]
+
+        for auto_approve in (True, False):
+            with self.subTest(auto_approve=auto_approve):
+                asked.clear()
+                self.config.auto_approve = auto_approve
+                script = [escalated("e1", "true"), escalated("e2", "true --version"),
+                          escalated("e3", "false"), [chunk(content="收到")]]
+                with mock.patch("xiaoyu.tools.sandbox.available", return_value=True):
+                    agent = self.build(script, approver=approver)
+                    agent.permissions.grant_session_call(
+                        "bash", {"command": "true", "sandbox_permissions": "danger-full-access"}
+                    )
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        agent.send("升权跑三条")
+                self.assertEqual(asked, ["false"])
+                results = [m["content"] for m in agent.messages if m["role"] == "tool"]
+                self.assertEqual(len(results), 3)
+                self.assertTrue(all("已按 danger-full-access 升权执行" in text for text in results))
+
     def test_approver_can_read_why_it_is_being_asked(self) -> None:
         """审批回调被调用期间能从 agent.approval_context 读到「为什么要问」，调用完即清。"""
         seen: list = []
