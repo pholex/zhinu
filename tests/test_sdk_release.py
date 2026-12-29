@@ -25,6 +25,7 @@ def wheel_files(group):
              info + "RECORD": "", info + "licenses/LICENSE": "MIT"}
     if group == "kernel":
         files.update({"xiaoyu/docs/extending.md": "runtime template",
+                      "xiaoyu/builtin_skills/playbook/SKILL.md": "builtin skill",
                       "xiaoyu/evals/models.example.json": "{}", "xiaoyu/cli.py": "",
                       "xiaoyu/evals/runner.py": "", info + "entry_points.txt": ""})
     return files
@@ -188,10 +189,18 @@ class WheelContentsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "non-runtime files"):
                         verify_wheel(path, package=group, version="0.58.0")
 
+    def test_release_check_accepts_every_data_file_the_smoke_test_requires(self):
+        # 主包冒烟要求在场的数据文件，发布校验必须同样放行；
+        # 两张清单漂移时，冒烟是绿的而发布构建会拒绝整个 wheel。
+        from scripts.build_sdk import RUNTIME_ASSETS
+        from tests.wheel_smoke import RUNTIME_DATA
+        self.assertEqual(set(RUNTIME_DATA) - RUNTIME_ASSETS["kernel"], set())
+
     def test_runtime_assets_cannot_be_removed(self):
         for group, member in (("sdk", "xiaoyu_agent_sdk/py.typed"),
                               ("kernel", "xiaoyu/docs/extending.md"),
-                              ("kernel", "xiaoyu/evals/models.example.json")):
+                              ("kernel", "xiaoyu/evals/models.example.json"),
+                              ("kernel", "xiaoyu/builtin_skills/playbook/SKILL.md")):
             with self.subTest(group=group, member=member), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "fixture.whl"
                 files = wheel_files(group)

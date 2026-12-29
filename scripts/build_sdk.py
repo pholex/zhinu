@@ -15,7 +15,8 @@ from pathlib import Path, PurePosixPath
 
 
 RUNTIME_ASSETS = {
-    "kernel": {"xiaoyu/py.typed", "xiaoyu/docs/extending.md", "xiaoyu/evals/models.example.json"},
+    "kernel": {"xiaoyu/py.typed", "xiaoyu/docs/extending.md", "xiaoyu/evals/models.example.json",
+               "xiaoyu/builtin_skills/playbook/SKILL.md"},
     "sdk": {"xiaoyu_agent_sdk/py.typed"},
 }
 
