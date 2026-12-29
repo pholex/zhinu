@@ -217,6 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="模型名，默认 deepseek-flash")
     parser.add_argument("--base-url", dest="base_url", help="OpenAI 兼容端点")
     parser.add_argument("--workspace", help="工作区根目录，默认当前目录")
+    add_dir_flag(parser)
     parser.add_argument(
         "-s",
         "--session-id",
@@ -1517,6 +1518,7 @@ def resume_command(argv: list[str]) -> int:
     parser.add_argument("--yolo", action="store_true", help="不再逐个确认写文件和执行命令")
     parser.add_argument("--no-tui", dest="no_tui", action="store_true", help="用明文 REPL")
     add_classic_flag(parser)
+    add_dir_flag(parser)
     parser.add_argument(
         "--model",
         default=None,
@@ -1660,10 +1662,18 @@ def resume_command(argv: list[str]) -> int:
             interactive=sys.stdin.isatty() and sys.stderr.isatty(),
             unguarded=args.unguarded,
         )
+    #  附带目录不随会话恢复：每一场的可写范围都得是当场给的
+    try:
+        added_dirs = resolve_added_dirs(args.add_dirs, resume_workspace)
+    except ValueError as exc:
+        print(ui.error(str(exc)), file=sys.stderr)
+        return 2
+    announce_added_dirs(added_dirs)
     _warn_env_problems()
     try:
         config = Config.from_env(
             workspace=resume_workspace,
+            additional_workspaces=added_dirs or None,
             auto_approve=args.yolo or None,
             mode=args.mode,
             sandbox=args.sandbox,
@@ -2812,6 +2822,73 @@ def open_session(config: Config, session_id: str | None) -> tuple[SessionLog, li
     return log, restored
 
 
+#  用户主目录下这些目录不许附带：里面的配置会被别的程序在沙箱外当命令执行
+#  （ssh 的 ProxyCommand、aws 的 credential_process、kube 的 exec 鉴权、docker 的
+#  credHelpers），或者本身就是私钥
+_ADD_DIR_REFUSED_HOME_FOLDERS = (".ssh", ".gnupg", ".aws", ".kube", ".docker")
+
+
+def add_dir_flag(parser: argparse.ArgumentParser) -> None:
+    """`--add-dir`：新开与接回会话两个入口同一份定义。"""
+    parser.add_argument(
+        "--add-dir",
+        dest="add_dirs",
+        action="append",
+        metavar="DIR",
+        help="本场会话另外附带一个目录，可重复：文件工具把它当工作区内，沙箱里可写；"
+        "不读它的项目指令与配置。只管这一场，接回会话要重新带",
+    )
+
+
+def resolve_added_dirs(raw: list[str] | None, workspace: Path) -> tuple[Path, ...]:
+    """`--add-dir` 的值 → 规范化后的目录元组；有一个不合格就整个拒绝（ValueError）。
+
+    附带的目录在沙箱里可写、文件工具当它是工作区内，所以把关放在这里：
+    - 必须是已存在的目录（符号链接按它指向的位置算）；
+    - 主目录及其上级不收——写开了等于没有沙箱；
+    - 凭据目录、小羽自己的配置目录（权限规则、MCP 声明住在那）及它们的上下级不收
+      ——写开了，沙箱里的命令就能给自己放权，或埋下之后在沙箱外执行的配置。
+    工作区自己和它的子目录本来就在范围内，静默略过；重复的只留一个。
+    嵌入宿主直接给 `Config.additional_workspaces` 的不经过这里，由宿主负责。
+    """
+    from .config import user_config_dir
+
+    home = Path.home().resolve()
+    refused = [home / name for name in _ADD_DIR_REFUSED_HOME_FOLDERS] + [user_config_dir().resolve()]
+    root = workspace.resolve()
+    found: dict[Path, None] = {}
+    for item in raw or ():
+        try:
+            folder = Path(item).expanduser().resolve()
+            usable = folder.is_dir()
+        except OSError:
+            usable = False
+        if not usable:
+            raise ValueError(f"--add-dir 不是已存在的目录：{item}")
+        if home.is_relative_to(folder):
+            raise ValueError(
+                f"--add-dir 不接受用户主目录或它的上级（{folder}）：整个主目录可写等于没有沙箱。"
+                "请指到具体的项目目录"
+            )
+        for sensitive in refused:
+            if folder.is_relative_to(sensitive) or sensitive.is_relative_to(folder):
+                raise ValueError(
+                    f"--add-dir 不接受 {folder}：它与 {sensitive} 重叠，"
+                    "那里的配置会在沙箱外被执行或决定小羽自己的权限"
+                )
+        if folder == root or folder.is_relative_to(root):
+            continue
+        found.setdefault(folder, None)
+    return tuple(found)
+
+
+def announce_added_dirs(folders: tuple[Path, ...]) -> None:
+    """启动时把附带的目录说出来：这一场的可写范围比平时大，得让人看得见。"""
+    if folders:
+        listed = "、".join(str(folder) for folder in folders)
+        print(ui.warning(f"本场会话附带目录（沙箱内可写）：{listed}"), file=sys.stderr)
+
+
 def warn_if_home_workspace(workspace: Path) -> None:
     """工作区是用户主目录时提醒一句：产物会直接撒在主目录里。
 
@@ -2954,6 +3031,18 @@ def main(argv: list[str] | None = None) -> int:
         print(ui.error("--wire 与 --acp 是两套协议，一次只能开一个"), file=sys.stderr)
         return 2
     gate_workspace = Path(args.workspace).expanduser() if args.workspace else Path.cwd()
+    #  附带目录写错了要最快报出来，别等信任门问完、模型配好才说
+    if args.add_dirs and args.acp:
+        #  ACP 的工作目录由编辑器逐会话给，这里的启动参数落不到会话上；悄悄忽略
+        #  会让人以为目录已经带上了
+        print(ui.error("--add-dir 不用于 --acp：ACP 会话的目录由客户端指定"), file=sys.stderr)
+        return 2
+    try:
+        args.added_dirs = resolve_added_dirs(args.add_dirs, gate_workspace)
+    except ValueError as exc:
+        print(ui.error(str(exc)), file=sys.stderr)
+        return 2
+    announce_added_dirs(args.added_dirs)
     trust = resolve_folder_trust(
         gate_workspace,
         grant=args.trust,
@@ -3037,6 +3126,7 @@ def main(argv: list[str] | None = None) -> int:
             effort=args.effort,
             budget_tokens=args.budget_tokens,
             workspace_trusted=trust.trusted,
+            additional_workspaces=args.added_dirs or None,
         )
         permissions = Permissions.load(config.workspace, include_workspace=trust.trusted)
         memory_note = "" if prompt else "\n".join(
@@ -3168,6 +3258,7 @@ def wire_main(args: argparse.Namespace, workspace_trusted: bool = True) -> int:
             effort=args.effort,
             budget_tokens=args.budget_tokens,
             workspace_trusted=workspace_trusted,
+            additional_workspaces=getattr(args, "added_dirs", ()) or None,
         )
         permissions = Permissions.load(config.workspace, include_workspace=workspace_trusted)
         try:
