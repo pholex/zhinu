@@ -148,9 +148,9 @@ macOS 和 Windows 优先使用桌面显示语言。取不到时（包括 Linux�
 | 变量 | 说明 |
 |---|---|
 | `XIAOYU_ENABLE_EXPLORE` | `explore` 检索子 agent |
-| `XIAOYU_ENABLE_SKILLS` | 扫描 `~/.agents/skills/`、工作区自带的 `.xiaoyu/skills/` 与 `.agents/skills/`（按 git 根 → 工作区逐层找，越靠近工作区优先；工作区不在 git 仓里只看它自己；与仓库级 `.mcp.json` 同受信任门）、已装插件包下的 SKILL.md |
+| `XIAOYU_ENABLE_SKILLS` | 扫描 `~/.agents/skills/`、工作区自带的 `.xiaoyu/skills/` 与 `.agents/skills/`（按 git 根 → 工作区逐层找，越靠近工作区优先；工作区不在 git 仓里只看它自己；与仓库级 `.mcp.json` 同受信任门）、已装插件包下的 SKILL.md，以及随包自带的技能（排在最后，见下文「技能」一节） |
 | `XIAOYU_SKILLS_DISABLED` | 停用清单（不是开关）：逗号分隔的技能名，可通配，如 `lark-*,remotion-*,aws-core:*`。按带插件前缀的全名或目录名匹配。技能库是几家客户端共用的，要给索引腾预算时在这里点名，不必去删文件；`/skills` 会列出被停用的 |
-| `XIAOYU_SKILLS_DIR` | 覆盖技能扫描目录（`os.pathsep` 分隔）：给了就只认它、不混默认目录，工作区自带的也不扫（宿主指定技能库 / 测试隔离用） |
+| `XIAOYU_SKILLS_DIR` | 覆盖技能扫描目录（`os.pathsep` 分隔）：给了就只认它、不混默认目录，工作区自带的与随包自带的也不扫（宿主指定技能库 / 测试隔离用） |
 | `XIAOYU_ENABLE_WEB_SEARCH` | `web_search` 工具 |
 | `XIAOYU_ENABLE_WEB_FETCH` | `web_fetch` 网页抓取工具（默认开启，需 `DEEPSEEK_API_KEY`；`0` 关闭），走 DeepSeek 服务端抓取接口、按次计费，独立于网页搜索后端，见下文 |
 | `XIAOYU_ENABLE_COMPUTER_USE` | `computer_use` 电脑操作工具（默认开启；仅 macOS，且需装好「Xiaoyu Computer Use.app」辅助进程，没装时不出现；`0` 关闭），见下文 |
@@ -493,6 +493,12 @@ entry point 插件工具尚不可用时，声明探测结果缓存 5 秒（从�
 动态工具不经过这层缓存，状态变化立即反映到声明。
 
 ## 技能（SKILL.md）：参数、斜杠调用、支持文件
+
+随包自带一个技能 **`playbook`**：把做完的一件事总结成一篇工作复盘，存进 `~/.agents/playbooks/`，
+下次遇到相似任务先按关键词查、只读命中的那一两篇。小羽在收尾时建议「沉淀成 playbook」、
+或在你让它记下一套操作步骤时建议改存，落点就是它。自带的技能排在所有来源之后：
+`~/.agents/skills/` 或工作区里有同名技能时用你的那份；不想要就把名字写进 `XIAOYU_SKILLS_DISABLED`。
+`/skills` 里它带 `[内置]` 标记。
 
 技能是 `<目录>/SKILL.md`（frontmatter `name` / `description` + markdown 正文），扫描位置见上表
 `XIAOYU_ENABLE_SKILLS` 一行。索引（名字 + 一句话描述）进 system prompt，正文由模型用 `skill`

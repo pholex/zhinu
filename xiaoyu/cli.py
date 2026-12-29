@@ -4028,6 +4028,8 @@ def handle_slash(agent: Agent, line: str, select: Any = None) -> bool:
                 origin = ui.secondary(f"  [插件 {skill.plugin}]") if skill.plugin else ""
                 if skill.project:
                     origin = ui.secondary("  [工作区]")
+                if skill.builtin:
+                    origin = ui.secondary("  [内置]")
                 if skill_shadowed(skill.name):
                     #  与内建命令撞名的技能不是不能用，只是 /<名字> 归内建；说清入口
                     origin += ui.warning(f"  [与内建命令撞名，用 /skill:{skill.name} 调用]")

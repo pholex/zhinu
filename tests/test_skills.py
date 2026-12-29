@@ -33,6 +33,57 @@ class SkillDirsTest(unittest.TestCase):
         self.assertEqual(len(dirs), 2)
 
 
+class BuiltinSkillsTest(unittest.TestCase):
+    """随包分发的技能：排在所有来源之后，用户的同名技能静默胜出，隔离开关下不混入。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.user = Path(self._tmp.name) / "user"
+        self.user.mkdir()
+        for target, value in (("skill_dirs", [self.user]),):
+            patcher = mock.patch.object(skills, target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(skills.plugins, "installed_skill_dirs", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("XIAOYU_SKILLS_DIR", None)
+        os.environ.pop("XIAOYU_SKILLS_DISABLED", None)
+
+    def test_playbook_ships_with_the_package(self):
+        (found,) = [s for s in skills.scan_skills() if s.name == "playbook"]
+        self.assertTrue(found.builtin)
+        self.assertEqual(found.path, skills.BUILTIN_DIR / "playbook" / "SKILL.md")
+        self.assertIn("playbook", found.description)
+        self.assertIn("~/.agents/playbooks", skills.load_skill_body(found))
+
+    def test_builtin_source_is_last(self):
+        sources = skills.skill_sources(Path(self._tmp.name))
+        self.assertTrue(sources[-1].builtin)
+        self.assertEqual([s.builtin for s in sources[:-1]], [False] * (len(sources) - 1))
+
+    def test_users_own_copy_wins_without_a_collision_notice(self):
+        mine = write_skill(self.user, "playbook", "name: playbook\ndescription: 我自己的版本")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            (found,) = [s for s in skills.scan_skills() if s.name == "playbook"]
+        self.assertEqual(found.path, mine)
+        self.assertFalse(found.builtin)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_isolation_switch_leaves_builtins_out(self):
+        os.environ["XIAOYU_SKILLS_DIR"] = str(self.user)
+        self.assertEqual([s.builtin for s in skills.skill_sources()], [False])
+
+    def test_disable_list_applies(self):
+        os.environ["XIAOYU_SKILLS_DISABLED"] = "playbook"
+        self.assertEqual([s for s in skills.scan_skills() if s.name == "playbook"], [])
+
+
 def write_skill(root: Path, dirname: str, frontmatter: str, body: str = "正文") -> Path:
     skill_dir = root / dirname
     skill_dir.mkdir(parents=True)
@@ -425,6 +476,10 @@ class ProjectSkillsTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = mock.patch.object(skills.plugins, "installed_skill_dirs", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        #  随包分发的技能不是这组用例要看的：指到一个不存在的目录，断言里的清单才只含自己造的
+        patcher = mock.patch.object(skills, "BUILTIN_DIR", Path(self.tmp.name) / "no-builtins")
         patcher.start()
         self.addCleanup(patcher.stop)
         #  开发机 / CI 上设了这个变量的话，工作区技能会被整类关掉
