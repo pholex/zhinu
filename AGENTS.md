@@ -94,7 +94,7 @@ id 精确到文件，在哪个目录跑都找得到；记录可能含用户隐�
 | 斜杠命令 | `xiaoyu/cli.py` 的 `SLASH_COMMANDS` | `/help`、TUI 补全、ACP `available_commands_update`（`acp.py` 只列名字、描述从这里取，缺键直接 KeyError） | `tests/test_goal.py`（登记即出现在 /help 与补全）、`tests/test_e2e_acp.py`（广告载荷） |
 | 环境变量与开关 | `docs/configuration.md`「变量总表」；读取点散在 `xiaoyu/config.py` 等处 | 用户、`xiaoyu doctor` 的提示 | `tests/test_env_table.py`（**双向**：代码读了表里没有、表里有代码没人读都失败；不给用户设的登记在它的 `NOT_USER_FACING`）。测试隔离不在它管的范围：新开关仍要自己在 `tests/test_e2e_scripted.py` 的 `env_for`、`tests/wheel_smoke.py` 的 `clean_env` 里关掉 |
 | serve 的响应与事件形状 | `xiaoyu/serve_models.py`（只进 OpenAPI schema，运行期不校验；内核事件的模型从 `events.py` 的 dataclass 生成） | `/openapi.json`、`--print-openapi`；`docs/http-api.md`「响应形状与类型生成」 | `tests/test_serve_models.py`（真实响应逐个按模型校验，多出未声明字段即失败；每个操作须登记为已挂模型 / 无响应体 / 待补；代码发得出的事件 kind 与有模型的 kind 完全一致）；文档里的模型对照表无对账 |
-| 内置技能（随包分发的 SKILL.md） | `xiaoyu/builtin_skills/<名字>/SKILL.md` ↔ `pyproject.toml` 的 `package-data`、`tests/wheel_smoke.py` 的 `RUNTIME_DATA` | 技能扫描（`skills.BUILTIN_DIR`，排在所有来源之后，用户同名的胜出）；提示词里点名 playbook 的几处 | `tests/test_skills.py::BuiltinSkillsTest`（在场、垫底、被盖时不报撞名、隔离开关下不混入）；`tests/wheel_smoke.py`（装出来的包里有这个文件） |
+| 内置技能（随包分发的 SKILL.md） | `xiaoyu/builtin_skills/<名字>/SKILL.md` ↔ `pyproject.toml` 的 `package-data`、`tests/wheel_smoke.py` 的 `RUNTIME_DATA`、`scripts/build_sdk.py` 的 `RUNTIME_ASSETS` | 技能扫描（`skills.BUILTIN_DIR`，排在所有来源之后，用户同名的胜出）；提示词里点名 playbook 的几处 | `tests/test_skills.py::BuiltinSkillsTest`（在场、垫底、被盖时不报撞名、隔离开关下不混入）；`tests/wheel_smoke.py`（装出来的包里有这个文件）；`tests/test_sdk_release.py`（冒烟要求的数据文件，发布校验都放行） |
 | 发版说明 | `docs/releases/<版本>.md`，由 `scripts/release_notes.py` 生成 | `release.yml` 的 `gh release create`（文件不存在退回自动生成） | `tests/test_release_notes.py`（分组与退化路径）；`scripts/release.py --dry-run` 查文件在不在 |
 
 常见改动的食谱：
