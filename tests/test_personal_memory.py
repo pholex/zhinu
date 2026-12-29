@@ -316,6 +316,23 @@ class RememberToolTest(StoreCase, AgentTestCase):
         self.config.memory_tool = False
         self.assertNotIn("问用户要不要替换", self.build([]).messages[0]["content"])
 
+    def test_a_procedure_is_saved_with_a_pointer_to_playbooks(self) -> None:
+        #  用户要记就照记，但成套步骤放记忆里每场都带、还受单条字数挤压：结果里提醒改存
+        steps = ("edge-nj 切换上游：先 edgectl upstream set <名字>，再 edgectl restart，之后执行 "
+                 "curl -fsS --max-time 18 http://ip-api.com/json 核对 query 是否为目标 IP。")
+        result = self.remember({"text": steps, "kind": "lesson"})
+        self.assertIn("已记住", result)
+        self.assertIn("playbook", result)
+        self.assertIn("runbook", result)
+        self.assertEqual(len(pm.entries()), 1)
+        long_fact = "这台机器的情况：" + "某个服务跑在某个端口上，" * 20
+        self.assertIn("playbook", self.remember({"text": long_fact[:pm.ENTRY_CAP], "kind": "fact"}))
+        for short in ("测试一律用 unittest", "处理密钥时不要回显到终端，也不要让它进入对话上下文",
+                      "claude-opus 与 gpt-6 两家的模型名里都带连字符，这不算命令行参数，这句话也故意写得比较长一些，看看会不会误判成步骤"):
+            self.assertNotIn("playbook", self.remember({"text": short, "kind": "preference"}))
+        self.assertIn("写进技能或 playbook", self.agent.messages[0]["content"])
+        self.assertIn("用户仍要记就照记", self.agent.messages[0]["content"])
+
     def test_saves_without_asking_in_any_mode(self) -> None:
         self.config.auto_approve = False  # 平时每一步都要问的档位也一样
         result = self.remember({"text": "别在提权脚本里测出口", "kind": "lesson"})

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import getpass
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 
@@ -40,6 +41,16 @@ ENTRY_CAP = 300
 #  用到这个比例，开场那一行就提醒该整理了：等到放不下才说，丢的已经是整条规矩
 TIDY_RATIO = 0.6
 PROJECT_TAG = "[本项目] "
+#  像成套操作步骤的两个信号：带命令（反引号或命令行参数）且不算短，或者长到接近单条上限。
+#  只用来在记完之后提醒一句，不拦写入，所以宁可粗：判错的代价是多一句可以忽略的提示
+PROCEDURE_MIN = 80
+PROCEDURE_LONG = 200
+_COMMAND_FLAG = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
+PROCEDURE_HINT = (
+    "\n这一条像成套的操作步骤（带命令或偏长）。已经照记；收尾时告诉用户：记忆每场会话都带上、"
+    "单条有字数上限，这类内容更适合写成 playbook（项目里有 runbook 目录就写成 runbook），"
+    "记忆里留一句指向它的话就够。问他要不要改存，他同意了再动。"
+)
 
 LEAD = (
     "\n\n用户的个人记忆（用户逐条确认过，可能已过时）。照着做；与用户这次说的话冲突时，"
@@ -81,6 +92,14 @@ class Loaded:
 
 def _line(text: str) -> str:
     return " ".join(text.split())
+
+
+def looks_procedural(text: str) -> bool:
+    """这句话像不像成套的操作步骤。见 PROCEDURE_MIN 上面的说明。"""
+    text = _line(text)
+    if len(text) >= PROCEDURE_LONG:
+        return True
+    return len(text) >= PROCEDURE_MIN and ("`" in text or bool(_COMMAND_FLAG.search(text)))
 
 
 def entries(path: Path | None = None, project: str = "") -> list[MemoryRecord]:
