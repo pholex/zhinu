@@ -302,6 +302,20 @@ class RememberToolTest(StoreCase, AgentTestCase):
         self.assertIsNone(agent.toolbox.get("remember"))
         self.assertNotIn("remember", agent.messages[0]["content"])
 
+    def test_rules_cover_a_memory_that_turned_out_wrong(self) -> None:
+        #  记忆在场却没照做的那场会话：规矩埋在一条事实的末尾，原因还记错了，事后也没人改它
+        agent = self.build([])
+        prompt = agent.messages[0]["content"]
+        self.assertIn("与这次看到的事实不符", prompt)
+        self.assertIn("问用户要不要替换", prompt)
+        self.assertIn("不并进 fact", prompt)
+        self.assertIn("原因未确认", prompt)
+        tool = agent.toolbox.get("remember")
+        self.assertIn("同意了你提出的改写", tool.description)
+        self.assertIn("不含要照做的规矩", tool.parameters["properties"]["kind"]["description"])
+        self.config.memory_tool = False
+        self.assertNotIn("问用户要不要替换", self.build([]).messages[0]["content"])
+
     def test_saves_without_asking_in_any_mode(self) -> None:
         self.config.auto_approve = False  # 平时每一步都要问的档位也一样
         result = self.remember({"text": "别在提权脚本里测出口", "kind": "lesson"})
