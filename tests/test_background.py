@@ -92,6 +92,37 @@ class TaskManagerTest(unittest.TestCase):
         self.assertEqual(task.exit_code, 3)
         self.assertIn("不到 1 秒", self.notify.texts()[0])
 
+    def test_failure_hint_reads_log_tail_only_when_the_task_failed(self):
+        """起任务的一方给的提示函数：失败时拿日志尾巴问它，答案接在完成通知后面；
+        成功的任务不问（日志里出现同样的字样也不算失败原因）。"""
+        seen: list[str] = []
+
+        def hint(tail: str) -> str:
+            seen.append(tail)
+            return "\n[提示] 像是写入被拒" if "not permitted" in tail else ""
+
+        failed = self.start("sleep 1.1; echo 'open auth.json: Operation not permitted'; exit 1",
+                            failure_hint=hint)
+        self.assertTrue(wait_until(failed.done.is_set))
+        self.assertTrue(wait_until(lambda: bool(self.notify.items)))
+        self.assertIn("[提示] 像是写入被拒", self.notify.texts()[0])
+        self.assertIn("Operation not permitted", seen[0])
+
+        fine = self.start("echo 'Operation not permitted'", failure_hint=hint)
+        self.assertTrue(wait_until(fine.done.is_set))
+        self.assertTrue(wait_until(lambda: len(self.notify.items) == 2))
+        self.assertNotIn("[提示]", self.notify.texts()[1])
+        self.assertEqual(len(seen), 1)
+
+    def test_failure_hint_that_raises_does_not_swallow_the_notice(self):
+        def hint(tail: str) -> str:
+            raise RuntimeError("boom")
+
+        task = self.start("exit 2", failure_hint=hint)
+        self.assertTrue(wait_until(task.done.is_set))
+        self.assertTrue(wait_until(lambda: bool(self.notify.items)))
+        self.assertIn("exit 2", self.notify.texts()[0])
+
     def test_shutdown_reaps_what_it_kills(self):
         #  收场的那一刻就得收干净，不能指望 watcher 线程事后去做：
         #  进程退出时它没有运行机会，子 agent 收工时调用方紧接着就往下走了

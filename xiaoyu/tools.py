@@ -3649,6 +3649,7 @@ class Toolbox:
             timeout=timeout,
             popen_extra=_subprocess_hardening(),
             interactive=interactive, tty=tty, is_push=is_push,
+            failure_hint=self._background_denial_hint(escalation),
         )
         if isinstance(started, str):
             return started
@@ -3673,6 +3674,26 @@ class Toolbox:
             f"完成时会自动通知你；中途要看输出用 task_output(task_ids=[\"{started.task_id}\"])。"
             f"不要轮询等待，先继续别的工作。{warn}"
         )
+
+    def _background_denial_hint(self, escalation: str | None) -> Callable[[str], str] | None:
+        """后台任务失败时用的沙箱提示：日志尾巴像被沙箱拒了才给，口径与前台命令一致。
+
+        没套沙箱（没开，或这次已按全权升权）就不给——那时的 Operation not permitted
+        是命令自己的事，说成沙箱拦截只会把模型带偏。
+        """
+        if not sandbox.enabled(self.config.sandbox) or escalation == "danger-full-access":
+            return None
+
+        def hint(tail: str) -> str:
+            if not sandbox.looks_denied(tail, network_disabled=not self.config.sandbox_network):
+                return ""
+            return "\n" + sandbox.denial_hint(
+                self.config.workspace,
+                self.config.sandbox_network,
+                escalation=bool(self._escalation_modes()),
+            )
+
+        return hint
 
     def _check_escalation(
         self, sandbox_permissions: str | None, justification: str | None
