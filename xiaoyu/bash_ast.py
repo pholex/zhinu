@@ -62,8 +62,12 @@ def available() -> bool:
     return _get_parser() is not None
 
 
-def parse_plain_commands(script: str) -> list[list[str]] | None:
+def parse_plain_commands(script: str, *, fd_merges: bool = False) -> list[list[str]] | None:
     """把脚本解析成若干纯字面量命令的 argv 列表。
+
+    fd_merges=True 时额外放过「把一个文件描述符并到另一个标准描述符」的重定向
+    （`2>&1`、`>&2`）：它不碰任何文件，只改输出走哪根管子。指向文件的重定向
+    （`> f`、`2> f`、`>& f`、`&> f`）仍然看不懂。只给明确需要的调用方开。
 
     返回 None 表示"看不懂"（含语法错误、白名单外节点、解析器不可用）——
     调用方必须往保守方向处理，不能当作空列表。
@@ -87,6 +91,13 @@ def parse_plain_commands(script: str) -> list[list[str]] | None:
     while stack:
         node = stack.pop()
         if node.is_named:
+            if fd_merges and node.type == "redirected_statement":
+                stack.extend(reversed(node.children))
+                continue
+            if fd_merges and node.type == "file_redirect":
+                if not _is_fd_merge(node):
+                    return None
+                continue  # 形状已整个核过，不再往下走
             if node.type not in _ALLOWED_NAMED:
                 return None
             if node.type == "command":
@@ -98,6 +109,21 @@ def parse_plain_commands(script: str) -> list[list[str]] | None:
             return None
         stack.extend(reversed(node.children))
     return commands
+
+
+def _is_fd_merge(node) -> bool:
+    """file_redirect 节点是不是 `[n]>&m`（m 为 0/1/2）：只在描述符之间合并。"""
+    parts = [(child.type, child.text.decode("utf-8", "replace")) for child in node.children]
+    if parts and parts[0][0] == "file_descriptor":
+        if not parts[0][1].isdigit():
+            return False
+        parts = parts[1:]
+    return (
+        len(parts) == 2
+        and parts[0][0] == ">&"
+        and parts[1][0] == "number"
+        and parts[1][1] in ("0", "1", "2")
+    )
 
 
 def _argv_from_command(node) -> list[str] | None:
