@@ -509,6 +509,68 @@ class CommandKeyGrantTest(unittest.TestCase):
         self.assertTrue(perms.revoke_session("danger-full-access:vercel"))
         self.assertFalse(perms.escalation_granted("bash", same))
 
+    def test_escalation_grant_sees_through_cd_and_output_trimming(self):
+        """模型几乎从不发裸命令：前面套 `cd 目录 &&`，后面接 `2>&1 | tail -N`。
+        这些不改变「谁在沙箱外跑」，升权的会话授权按中间那条真正的命令算——
+        否则同一个 CLI 在一场会话里每次都要重新问。"""
+        perms = self.perms()
+        tier = "danger-full-access"
+        first = {"command": "cd /srv/noc && ops sync --account=cf 2>&1 | tail -40",
+                 "sandbox_permissions": tier}
+        self.assertEqual(perms.session_grant_label("bash", first), "ops 不套沙箱执行")
+        self.assertFalse(perms.escalation_granted("bash", first))
+        self.assertEqual(perms.grant_session_call("bash", first), "ops 不套沙箱执行")
+        self.assertEqual(perms.session_grants()["escalations"], ["danger-full-access:ops"])
+
+        for command in (
+            "ops sync",
+            "cd /srv/noc && ops sync --kind=storage 2>&1 | tail -20",
+            #  同一命令出现两次只算一个键
+            'cd /srv/noc && ops sync 2>&1 | tail -10 && ops log create assets --detail "建桶" 2>&1 | tail -3',
+            "ops sync | head -n 5",
+            "ops sync 2>&1 | grep -c storage",
+            "ops log x; grep -c x .state/ops-log.jsonl",
+            "ops sync >&2",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(perms.escalation_granted(
+                    "bash", {"command": command, "sandbox_permissions": tier}))
+
+        #  看穿的只有换目录、fd 之间的合并与只读的输出裁剪；别的命令、写文件的
+        #  重定向、解释器、另一档位照旧要问
+        for command, asked_tier in (
+            ("cd /srv/noc && ops sync && vercel deploy", tier),
+            ("ops sync > /etc/hosts", tier),
+            ("ops sync 2> err.log", tier),
+            ("ops sync >& out.log", tier),
+            ("ops sync | tee out.log", tier),
+            ("ops sync; python3 - <<'PY'\nprint(1)\nPY", tier),
+            ("ops sync | python3", tier),
+            ("ops sync | sh", tier),
+            ("cd $HOME && ops sync", tier),
+            #  带路径的头是另一个程序：工作区里随手写的同名脚本不该借到授权
+            ("./ops sync", tier),
+            ("cd /tmp/x && ./ops sync", tier),
+            ("ops sync | ./tail -5", tier),
+            ("ops sync | tail -40", "allow-network"),
+        ):
+            with self.subTest(command=command, tier=asked_tier):
+                self.assertFalse(perms.escalation_granted(
+                    "bash", {"command": command, "sandbox_permissions": asked_tier}))
+
+        #  两条真正的命令：两个键都记，标签把两个都说出来
+        both = {"command": "cd /srv && ops sync && vercel deploy 2>&1 | tail -5",
+                "sandbox_permissions": tier}
+        self.assertEqual(perms.session_grant_label("bash", both), "ops 与 vercel 不套沙箱执行")
+
+        #  只有 cd / tail 的命令没有可授权的对象；不升权的调用不受这套宽口径影响
+        for command in ("cd /srv", "cd /srv && tail -5 x.log"):
+            with self.subTest(command=command):
+                self.assertIsNone(perms.session_grant_label(
+                    "bash", {"command": command, "sandbox_permissions": tier}))
+        self.assertEqual(perms.session_commands, set())
+        self.assertEqual(perms.decide("bash", {"command": "ops sync 2>&1 | tail -40"}), "ask")
+
     def test_interactive_escalation_still_offers_the_escalation_grant(self):
         """登录命令通常既是交互任务又要升权：会话授权只管升权那一半。"""
         perms = self.perms()

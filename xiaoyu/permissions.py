@@ -486,6 +486,62 @@ def command_keys(command: str) -> tuple[str, ...] | None:
     return tuple(keys)
 
 
+#  升权范围里不算数的「陪跑」命令：只读，不联网，不执行别的程序。沙箱本来就
+#  全盘可读，这几个不套沙箱跑也多拿不到什么；模型习惯拿它们裁输出、核对结果
+_ESCALATION_READ_ONLY = frozenset({"tail", "head", "wc", "grep"})
+
+
+def _escalation_bystander(argv: list[str]) -> bool:
+    """这一段是不是换目录 / 只读裁剪。头必须是裸名字：`./tail` 是另一个程序。"""
+    head = argv[0]
+    if head == "cd":
+        return len(argv) == 2
+    return head in _ESCALATION_READ_ONLY
+
+
+def escalation_keys(command: str) -> tuple[str, ...] | None:
+    """升权会话授权的命令键；推不出返回 None（这次升权只能一次一批）。
+
+    模型发来的很少是裸命令，常见的是 `cd 目录 && ops sync 2>&1 | tail -40`。
+    按整条命令要求「单条简单命令」的话，会话授权永远对不上，用户在一场会话里
+    为同一个 CLI 一遍遍点头。所以这里看穿三样不改变「谁在沙箱外跑」的东西：
+    换目录、描述符之间的合并（`2>&1`）、只读的输出裁剪（见上表）；剩下的每一段
+    都必须各自过关——头是裸命令名，有命令键，且推得出持久 allow 规则。任何一段
+    过不了，整条推不出。键去重、保持出现顺序。
+    """
+    command = command.strip()
+    if not command or command_check.dangerous_command(command):
+        return None
+    if command_check.irreversible_command(command):
+        return None
+    if os.name != "nt" and bash_ast.available():
+        argvs = bash_ast.parse_plain_commands(command, fd_merges=True)
+    else:
+        #  回退路径没有语法树，分不清重定向指向哪：只认单条简单命令
+        argvs = _plain_argvs(command)
+        if argvs is not None and len(argvs) != 1:
+            return None
+    if not argvs:
+        return None
+    keys: list[str] = []
+    for argv in argvs:
+        if not argv or command_check.injection_risk_argv(argv):
+            return None
+        if _escalation_bystander(argv):
+            continue
+        #  命令键只取头的文件名：`./ops` 与 PATH 上的 `ops` 会落到同一个键。沙箱里
+        #  这无所谓，不套沙箱时等于放行工作区里任何同名脚本——带路径的头不给范围
+        if "/" in argv[0]:
+            return None
+        found = _stable_prefix(argv)
+        spec = _argv_prefix_spec(argv, strict=True)
+        if found is None or spec is None or banned_allow_reason(Rule("allow", "bash", spec)):
+            return None
+        if found[0] not in keys:
+            keys.append(found[0])
+    return tuple(keys) or None
+
+
 #  「本会话允许」的粗档位：按工具名前缀把一族工具一次放开。serve 的审批卡把它作为
 #  细档（单个工具名）之外的可选项下发，客户端只能在下发的档位里选。目前只有浏览器桥
 #  一族——七件写类工具逐个放要点七次；读类工具本来免审，粗档位对它们没有意义。
@@ -623,20 +679,30 @@ def _bash_prefix_spec(command: str, *, strict: bool) -> str | None:
             argv = shlex.split(command)
         except ValueError:
             return None
-    if not argv or (strict and command_check.injection_risk_argv(argv)):
+    if not argv:
+        return None
+    spec = _argv_prefix_spec(argv, strict=strict)
+    if spec is None and not strict:
+        return _literal_pattern(command)
+    return spec
+
+
+def _argv_prefix_spec(argv: list[str], *, strict: bool) -> str | None:
+    """一条简单命令的 argv → 前缀规则模式；拼不出"恰好是它"的前缀返回 None。"""
+    if strict and command_check.injection_risk_argv(argv):
         return None
     found = _stable_prefix(argv)
     if found is None:
-        return None if strict else _literal_pattern(command)
+        return None
     _, used, suffix = found
     if suffix is _SESSION_ONLY:
-        return None if strict else _literal_pattern(command)
+        return None
     literal = argv[:used]
     if any(not token or _has_glob(token) or any(ch.isspace() for ch in token)
            for token in literal):
         #  规则是命令文本上的 fnmatch 模式：前缀里的词自带通配符或空白就拼不出
         #  一条"恰好是它"的模式，宁可不给这个选项
-        return None if strict else _literal_pattern(command)
+        return None
     #  裸命令（ls）与纯选项命令（npm -v）是精确匹配，宁窄勿宽
     return " ".join(literal) + suffix
 
@@ -1180,21 +1246,16 @@ class Permissions:
         """升权调用的会话授权范围：(档位, 命令键)。不是升权调用、或推不出可靠范围
         时返回 None。
 
-        范围比普通会话授权更窄，两关都要过：
-        1. 推得出命令键（单条简单命令；危险命令、撤不回来的操作、wrapper 与
-           `sh -c` 这类头都推不出）；
-        2. 推得出持久 allow 规则——解释器跑脚本、`python *` 这类任意代码执行入口
-           在那里被拦下。普通会话授权容得下它们（沙箱还兜着），不套沙箱就不行：
-           放行「python3 不套沙箱」等于把整个沙箱关掉。
+        范围比普通会话授权更窄，推导在 escalation_keys：每条真正的命令都得既有
+        命令键、又推得出持久 allow 规则——解释器跑脚本、`python *` 这类任意代码
+        执行入口在后一关被拦下。普通会话授权容得下它们（沙箱还兜着），不套沙箱
+        就不行：放行「python3 不套沙箱」等于把整个沙箱关掉。
         """
         name, args = call_identity(name, args)
         if name != "bash":
             return None
         tier = str(args.get("sandbox_permissions") or "").strip()
-        command = str(args.get("command", ""))
-        if not tier or (keys := command_keys(command)) is None or not keys:
-            return None
-        if suggest_allow_rule("bash", {"command": command}, self.workspace) is None:
+        if not tier or not (keys := escalation_keys(str(args.get("command", "")))):
             return None
         return tier, keys
 
