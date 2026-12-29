@@ -2683,8 +2683,9 @@ class Toolbox:
                                     "type": ["string", "null"],
                                     "enum": self._escalation_modes() + [None],
                                     "description": (
-                                        "为**这一次**调用申请更高的沙箱权限（需用户批准，"
-                                        "仅本次生效）。只在命令确实被沙箱拦截时使用，"
+                                        "为**这一次**调用申请更高的沙箱权限（需用户批准）。"
+                                        "只在命令确实被沙箱拦截、或明知它要写用户目录"
+                                        "（登录存凭证这类）时使用，"
                                         "选最窄的足够档位，必须与 justification 成对出现。"
                                     ),
                                 },
@@ -2889,7 +2890,10 @@ class Toolbox:
         note += "" if self.config.sandbox_network else "网络已禁用，联网命令会失败。"
         return note + (
             "确需更高权限时用最窄档位的 sandbox_permissions + justification "
-            "原样重试那一条命令（需用户批准，仅该次调用生效）。"
+            "原样重试那一条命令（需用户批准；用户可选只批这一次，或本会话内对这条命令都批）。"
+            "登录、初始化这类明知要把凭证或配置写进用户目录的命令（xxx login、auth、"
+            "configure、init），第一次就带升权申请，不要先在沙箱里试："
+            "用户走完浏览器授权才被拦，就得再授权一遍。"
         )
 
     def _askpass_bridge_for(self, command: str) -> askpass.AskpassBridge | None:
@@ -3649,6 +3653,7 @@ class Toolbox:
             timeout=timeout,
             popen_extra=_subprocess_hardening(),
             interactive=interactive, tty=tty, is_push=is_push,
+            failure_hint=self._background_denial_hint(escalation),
         )
         if isinstance(started, str):
             return started
@@ -3673,6 +3678,26 @@ class Toolbox:
             f"完成时会自动通知你；中途要看输出用 task_output(task_ids=[\"{started.task_id}\"])。"
             f"不要轮询等待，先继续别的工作。{warn}"
         )
+
+    def _background_denial_hint(self, escalation: str | None) -> Callable[[str], str] | None:
+        """后台任务失败时用的沙箱提示：日志尾巴像被沙箱拒了才给，口径与前台命令一致。
+
+        没套沙箱（没开，或这次已按全权升权）就不给——那时的 Operation not permitted
+        是命令自己的事，说成沙箱拦截只会把模型带偏。
+        """
+        if not sandbox.enabled(self.config.sandbox) or escalation == "danger-full-access":
+            return None
+
+        def hint(tail: str) -> str:
+            if not sandbox.looks_denied(tail, network_disabled=not self.config.sandbox_network):
+                return ""
+            return "\n" + sandbox.denial_hint(
+                self.config.workspace,
+                self.config.sandbox_network,
+                escalation=bool(self._escalation_modes()),
+            )
+
+        return hint
 
     def _check_escalation(
         self, sandbox_permissions: str | None, justification: str | None

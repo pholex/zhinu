@@ -99,6 +99,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.styles import Style
 from rich.console import Console
+from rich.style import Style as RichStyle
 from rich.syntax import Syntax
 from rich.text import Text
 from rich.theme import Theme as RichTheme
@@ -505,11 +506,46 @@ def _code_closer(run: int) -> re.Pattern[str]:
     return re.compile(r"(?<!`)`{%d}(?!`)" % run)
 
 
+#  [文字](网址)：只认 http(s)，网址里允许一层成对括号。文字上限防止一个孤零零的
+#  左方括号把整行攒住
+_LINK = re.compile(r"\[([^\[\]]{1,200})\]\((https?://[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)")
+#  还没写完、但接下去仍可能长成链接的开头（整段尾巴都得符合才等）
+_LINK_OPEN = re.compile(r"\[[^\[\]]{0,200}(?:\](?:\(([^\s<>]*))?)?")
+#  片段样式里的链接记号：后面跟网址。_stylize 把它翻成「链接色 + 终端超链接」
+_LINK_STYLE = "link "
+
+
+def _link_may_continue(tail: str) -> bool:
+    """行还没完时，从左方括号起的这段尾巴是否还可能长成一个链接。"""
+    match = _LINK_OPEN.fullmatch(tail)
+    if match is None:
+        return False
+    target = match.group(1)
+    if target is None:
+        return True
+    return "https://".startswith(target) or "http://".startswith(target) or target.startswith(
+        ("http://", "https://")
+    )
+
+
+def _stylize(fragment: Text, style: str) -> None:
+    """给片段挂样式。链接记号翻成链接色、下划线与 OSC 8 超链接：支持的终端里
+    按住修饰键点文字就能打开；不支持的终端只是多一条下划线。"""
+    if style.startswith(_LINK_STYLE):
+        fragment.stylize("text.link")
+        fragment.stylize(RichStyle(underline=True, link=style[len(_LINK_STYLE) :]))
+    elif style:
+        fragment.stylize(style)
+
+
 def _inline_pieces(head: str, complete: bool, base: str = "") -> tuple[list[tuple[str, str]], int]:
     """一行（或一个单元格）的行内 markdown → [(文字, 样式)]，以及消费到哪。
 
-    闭合了的 `代码` 与 **粗体** 去掉标记符；没闭合的：行已完就照原文，行没完就停在
-    开标记处（返回的消费位置在那），等下一片。单个星号不算标记。
+    闭合了的 `代码`、**粗体** 与 [文字](网址) 去掉标记符；没闭合的：行已完就照原文，
+    行没完就停在开标记处（返回的消费位置在那），等下一片。单个星号不算标记。
+
+    链接打成「文字 网址」，两段都挂超链接：网址明文留着，不认超链接的终端也能
+    整段复制；网址前后用空格隔开，终端自己的网址识别才不会把后面的标点吞进去。
     """
     pieces: list[tuple[str, str]] = []
     start = i = 0
@@ -543,6 +579,28 @@ def _inline_pieces(head: str, complete: bool, base: str = "") -> tuple[list[tupl
                 return pieces, i
             i = j  # 到行尾也没闭合：照原文
             continue
+        if ch == "[":
+            link = _LINK.match(head, i)
+            if link is not None:
+                if link.end() == n and not complete:
+                    plain(i)
+                    return pieces, i  # 等下一个字：它决定网址后面要不要补空格
+                plain(i)
+                label, url = link.group(1).strip(), link.group(2)
+                style = _LINK_STYLE + url
+                if label and label != url:
+                    pieces.append((label, style))
+                    pieces.append((" ", base))
+                pieces.append((url, style))
+                i = start = link.end()
+                if i < n and not head[i].isspace():
+                    pieces.append((" ", base))
+                continue
+            if not complete and _link_may_continue(head[i:]):
+                plain(i)
+                return pieces, i
+            i += 1
+            continue
         if ch == "*":
             if i + 1 == n and not complete:
                 plain(i)
@@ -550,10 +608,17 @@ def _inline_pieces(head: str, complete: bool, base: str = "") -> tuple[list[tupl
             if head[i + 1 : i + 2] == "*":
                 close = head.find("**", i + 3)
                 if close >= 0:
-                    plain(i)
                     inner, _ = _inline_pieces(head[i + 2 : close], True, "text.strong")
+                    #  粗体以链接收尾：网址后面同样要与下一个字隔开
+                    after_link = bool(inner) and inner[-1][1].startswith(_LINK_STYLE)
+                    if after_link and close + 2 == n and not complete:
+                        plain(i)
+                        return pieces, i
+                    plain(i)
                     pieces.extend(inner)
                     i = start = close + 2
+                    if after_link and i < n and not head[i].isspace():
+                        pieces.append((" ", base))
                     continue
                 if not complete:
                     plain(i)
@@ -569,7 +634,9 @@ def _inline_text(source: str) -> Text:
     """一段完整的行内 markdown（表格单元格）渲染成 Text。"""
     out = Text()
     for text, style in _inline_pieces(source.strip(), True)[0]:
-        out.append(text, style or None)
+        fragment = Text(text)
+        _stylize(fragment, style)
+        out.append_text(fragment)
     return out
 
 
@@ -599,7 +666,8 @@ class _StreamStyler:
       （多行字符串、块注释跨行时颜色才对），上限 _CODE_CONTEXT 行滑动窗口，成本有界；
     - 标题去掉 `#`，整行加粗换色；`-` / `*` / `+` 列表项换成 `•`（缩进照旧）；
       `>` 引用换成竖线；`---` 一类分隔线画成横线；
-    - 行内 `代码` 与 **粗体** 去掉标记符、整段着色。开标记之后的字攒到闭标记再打；
+    - 行内 `代码`、**粗体** 与 [文字](网址) 去掉标记符、整段着色，链接打成可点的
+      「文字 网址」。开标记之后的字攒到闭标记再打；
       到行尾还没闭合就按原文打出（标记符不丢）；
     - 表格整张攒齐（遇到非 `|` 行、空行或正文结束）再排版：列宽按中文字宽算，
       太宽的列折行。第二行不是 `|---|` 分隔行的不当表格，原样打出。
@@ -607,7 +675,7 @@ class _StreamStyler:
     表格是唯一会整块攒着的东西，攒到 _TABLE_ROWS 行还没完就放弃排版、改为照原文
     逐行打。复制出去的是渲染后的文字（没有 `**`、`#`），不再与模型原文逐字一致。
 
-    不做：斜体（单星 / 下划线在中文与代码路径里误伤太多）、链接、跨行的行内标记
+    不做：斜体（单星 / 下划线在中文与代码路径里误伤太多）、图片与引用式链接、跨行的行内标记
     （换行即重置）、有序列表的编号（原样保留）。
     """
 
@@ -873,10 +941,9 @@ class _StreamStyler:
         if not text:
             return
         fragment = Text(text)
-        if style:
-            #  以 span 而不是 Text(style=) 挂样式：Text.render 没有 span 时走快路径，
-            #  基础样式会被整个略过
-            fragment.stylize(style)
+        #  以 span 而不是 Text(style=) 挂样式：Text.render 没有 span 时走快路径，
+        #  基础样式会被整个略过
+        _stylize(fragment, style)
         self._write(fragment)
 
     def _write(self, text: Text) -> None:

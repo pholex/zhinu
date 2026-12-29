@@ -433,14 +433,14 @@ class TestApproval(ServeCase):
         self.assertEqual([(e["decision"], e.get("granted")) for e in resolved], [("allow_session", "write_file")])
 
         listing = self.client.get(f"/session/{session_id}/permissions", headers=self.headers()).json()
-        self.assertEqual(listing["granted"], {"tools": ["write_file"], "commands": []})
+        self.assertEqual(listing["granted"], {"tools": ["write_file"], "commands": [], "escalations": []})
         self.assertIsInstance(listing["rules"], list)
         gone = self.client.delete(
             f"/session/{session_id}/permissions/granted/write_file", headers=self.headers()
         )
         self.assertEqual(gone.status_code, 204, gone.text)
         listing = self.client.get(f"/session/{session_id}/permissions", headers=self.headers()).json()
-        self.assertEqual(listing["granted"], {"tools": [], "commands": []})
+        self.assertEqual(listing["granted"], {"tools": [], "commands": [], "escalations": []})
         self.assertEqual(
             self.client.delete(
                 f"/session/{session_id}/permissions/granted/write_file", headers=self.headers()
@@ -466,7 +466,7 @@ class TestApproval(ServeCase):
         self.assertEqual(response.status_code, 400, response.text)
         self.assertEqual(
             self.client.get(f"/session/{session_id}/permissions", headers=self.headers()).json()["granted"],
-            {"tools": [], "commands": []},
+            {"tools": [], "commands": [], "escalations": []},
         )
         self.client.post(
             f"/session/{session_id}/permissions",

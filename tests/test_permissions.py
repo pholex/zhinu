@@ -437,7 +437,7 @@ class CommandKeyGrantTest(unittest.TestCase):
         #  选了不在表里的档位：不记、返回 None
         self.assertIsNone(perms.grant_session_scope("write_file", {"path": "a"}, "browser:*"))
         self.assertIsNone(perms.grant_session_scope("browser_click", {"ref": "e1"}, "write:*"))
-        self.assertEqual(perms.session_grants(), {"tools": [], "commands": []})
+        self.assertEqual(perms.session_grants(), {"tools": [], "commands": [], "escalations": []})
         #  细档走原来的 grant_session_call
         self.assertEqual(perms.grant_session_scope("write_file", {"path": "a"}, "write_file"), "write_file")
         self.assertEqual(perms.decide("write_file", {"path": "b"}), "allow")
@@ -473,20 +473,70 @@ class CommandKeyGrantTest(unittest.TestCase):
         self.assertEqual(perms.session_commands, set())
         self.assertEqual(perms.decide("bash", {"command": "bash -c 'ls'"}), "ask")
 
-    def test_escalation_never_offers_reusable_grants(self):
+    def test_escalation_offers_session_grant_but_never_a_persistent_rule(self):
+        """升权确认框可以答「本会话都允许」：范围是（命令键, 档位），记在单独的表里。
+        持久规则仍然推不出——跨会话的「不套沙箱」没有人在场点头。"""
         from xiaoyu.permissions import suggest_allow_rule, suggest_deny_rule
 
         perms = self.perms()
-        for tier in ("danger-full-access", "allow-network"):
-            with self.subTest(tier=tier):
-                args = {"command": "ps -ax", "sandbox_permissions": tier}
+        full = {"command": "vercel login", "sandbox_permissions": "danger-full-access"}
+        self.assertEqual(perms.session_grant_label("bash", full), "vercel 不套沙箱执行")
+        self.assertIsNone(suggest_allow_rule("bash", full, perms.workspace))
+        self.assertIsNotNone(suggest_deny_rule("bash", full, perms.workspace))
+        self.assertFalse(perms.escalation_granted("bash", full))
+
+        self.assertEqual(perms.grant_session_call("bash", full), "vercel 不套沙箱执行")
+        #  升权的同意不是「这条命令免确认」的同意：普通会话授权表不动
+        self.assertEqual(perms.session_commands, set())
+        self.assertEqual(perms.decide("bash", {"command": "vercel ls"}), "ask")
+        self.assertEqual(perms.session_grants()["escalations"], ["danger-full-access:vercel"])
+        self.assertIn("danger-full-access:vercel", perms.describe())
+
+        #  同一命令头、同一档位：覆盖；换档位、换命令、拼了别的命令：不覆盖
+        same = {"command": "vercel ls --scope team", "sandbox_permissions": "danger-full-access"}
+        self.assertTrue(perms.escalation_granted("bash", same))
+        for command, tier in (
+            ("vercel ls", "allow-network"),
+            ("gh auth login", "danger-full-access"),
+            ("vercel ls && open https://example.com", "danger-full-access"),
+            ("vercel ls; rm -rf ~/x", "danger-full-access"),
+        ):
+            with self.subTest(command=command, tier=tier):
+                args = {"command": command, "sandbox_permissions": tier}
+                self.assertFalse(perms.escalation_granted("bash", args))
+        self.assertFalse(perms.escalation_granted("bash", {"command": "vercel ls"}))
+
+        self.assertTrue(perms.revoke_session("danger-full-access:vercel"))
+        self.assertFalse(perms.escalation_granted("bash", same))
+
+    def test_interactive_escalation_still_offers_the_escalation_grant(self):
+        """登录命令通常既是交互任务又要升权：会话授权只管升权那一半。"""
+        perms = self.perms()
+        args = {"command": "vercel login", "interactive": True, "tty": True,
+                "sandbox_permissions": "danger-full-access"}
+        self.assertEqual(perms.session_grant_label("bash", args), "vercel 不套沙箱执行")
+        self.assertIsNone(perms.session_grant_label("bash", {"command": "vercel login", "interactive": True}))
+
+    def test_escalation_grant_refuses_arbitrary_code_entrypoints(self):
+        """「python3 不套沙箱」等于把沙箱整个关掉：解释器跑脚本、wrapper、复合命令、
+        危险命令的升权只能一次一批。"""
+        perms = self.perms()
+        for command in (
+            "python3 deploy.py",
+            "python3 - <<'PY'\nprint(1)\nPY",
+            "bash -c 'ls'",
+            "node x.js",
+            "rm -rf build",
+            "echo $(whoami)",
+        ):
+            with self.subTest(command=command):
+                args = {"command": command, "sandbox_permissions": "danger-full-access"}
                 self.assertIsNone(perms.session_grant_label("bash", args))
                 self.assertEqual(perms.session_grant_options("bash", args), [])
                 self.assertIsNone(perms.grant_session_call("bash", args))
-                self.assertIsNone(suggest_allow_rule("bash", args, perms.workspace))
-                self.assertIsNotNone(suggest_deny_rule("bash", args, perms.workspace))
-                self.assertEqual(perms.session_commands, set())
-        self.assertEqual(perms.session_grant_label("bash", {"command": "ps -ax"}), "ps")
+                self.assertFalse(perms.escalation_granted("bash", args))
+        self.assertEqual(perms.session_escalations, set())
+        self.assertEqual(perms.session_commands, set())
 
     def test_dangerous_not_granted_even_after_key(self):
         perms = self.perms()

@@ -711,7 +711,7 @@ def denial_hint(workspace: Path, allow_network: bool, escalation: bool = False) 
         lines += [
             "[沙箱提示] 可升权重试：若这次操作确实需要更高权限，"
             "用**最窄的足够档位**带上 sandbox_permissions 和 justification"
-            "（说明为什么需要）原样重试这一条命令，等待用户批准，仅本次生效。"
+            "（说明为什么需要）原样重试这一条命令，等待用户批准。"
             "同一条命令只升权重试一次；被拒就换做法或问用户。",
         ]
     else:

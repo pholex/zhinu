@@ -444,6 +444,19 @@ def _plain_argvs(command: str) -> list[list[str]] | None:
     return argvs or None
 
 
+#  会话级升权授权在确认框与 /perm 里的说法：按档位说后果，不甩档位名
+ESCALATION_GRANT_TEXT = {
+    "danger-full-access": "不套沙箱执行",
+    "allow-network": "联网执行",
+}
+
+
+def _escalation_name(grant: tuple[str, str]) -> str:
+    """一条会话级升权授权的名字（展示与收回都用它）：`档位:命令键`。"""
+    key, tier = grant
+    return f"{tier}:{key}"
+
+
 def command_keys(command: str) -> tuple[str, ...] | None:
     """会话授权键：命令每一段一个键（git status / rg / npm test…）。
 
@@ -844,6 +857,9 @@ class Permissions:
         #  会话内已放行的命令键（见 command_keys）：bash 的会话授权按命令头记，
         #  不按工具名——答一次 a 不该把整个 shell 都交出去
         self.session_commands: set[str] = set()
+        #  会话内已放行的沙箱升权：(命令键, 档位)。与 session_commands 分开记——
+        #  「这条命令免确认」和「这条命令可以不套沙箱」是两份不同的同意，谁也不含谁
+        self.session_escalations: set[tuple[str, str]] = set()
 
     @classmethod
     def load(cls, workspace: Path, include_workspace: bool = True) -> "Permissions":
@@ -1145,15 +1161,50 @@ class Permissions:
         """确认框"本会话允许"选项的文案主体；None = 这次调用推不出会话授权范围，
         选项不该出现。一处定义，三个前端（TUI / 明文 / ACP）同用。"""
         name, args = call_identity(name, args)
-        if name == "task_input" or (name == "bash" and args.get("interactive")):
-            return None
-        #  沙箱升权必须逐次确认，不提供无法兑现的会话授权选项。
+        #  升权调用的会话授权只管升权这一件事（交互任务的启动仍逐次确认），
+        #  所以排在交互判断之前；推不出可靠范围的升权照旧只批本次
         if name == "bash" and str(args.get("sandbox_permissions") or "").strip():
+            scope = self._escalation_scope(name, args)
+            if scope is None:
+                return None
+            tier, keys = scope
+            return f"{' 与 '.join(keys)} {ESCALATION_GRANT_TEXT.get(tier, tier + ' 升权')}"
+        if name == "task_input" or (name == "bash" and args.get("interactive")):
             return None
         if name != "bash":
             return name
         keys = command_keys(str(args.get("command", "")))
         return " 与 ".join(keys) if keys else None
+
+    def _escalation_scope(self, name: str, args: dict) -> tuple[str, tuple[str, ...]] | None:
+        """升权调用的会话授权范围：(档位, 命令键)。不是升权调用、或推不出可靠范围
+        时返回 None。
+
+        范围比普通会话授权更窄，两关都要过：
+        1. 推得出命令键（单条简单命令；危险命令、撤不回来的操作、wrapper 与
+           `sh -c` 这类头都推不出）；
+        2. 推得出持久 allow 规则——解释器跑脚本、`python *` 这类任意代码执行入口
+           在那里被拦下。普通会话授权容得下它们（沙箱还兜着），不套沙箱就不行：
+           放行「python3 不套沙箱」等于把整个沙箱关掉。
+        """
+        name, args = call_identity(name, args)
+        if name != "bash":
+            return None
+        tier = str(args.get("sandbox_permissions") or "").strip()
+        command = str(args.get("command", ""))
+        if not tier or (keys := command_keys(command)) is None or not keys:
+            return None
+        if suggest_allow_rule("bash", {"command": command}, self.workspace) is None:
+            return None
+        return tier, keys
+
+    def escalation_granted(self, name: str, args: dict) -> bool:
+        """这次升权调用是否已被会话授权整个覆盖（每个命令键在这一档都放行过）。"""
+        scope = self._escalation_scope(name, args)
+        if scope is None:
+            return False
+        tier, keys = scope
+        return all((key, tier) in self.session_escalations for key in keys)
 
     def grant_session_call(self, name: str, args: dict) -> str | None:
         """落地一次"本会话允许"：bash 记命令键，其它工具记工具名。
@@ -1163,6 +1214,10 @@ class Permissions:
             return None
         #  转发器调用记的是它点名的那个工具，不是转发器——否则答一次就把所有
         #  MCP 工具都放行了
+        if (scope := self._escalation_scope(name, args)) is not None:
+            tier, keys = scope
+            self.session_escalations.update((key, tier) for key in keys)
+            return label
         name, args = call_identity(name, args)
         if name == "bash":
             self.session_commands.update(command_keys(str(args.get("command", ""))) or ())
@@ -1179,11 +1234,19 @@ class Permissions:
         if name in self.session_commands:
             self.session_commands.discard(name)
             return True
+        for grant in sorted(self.session_escalations):
+            if name == _escalation_name(grant):
+                self.session_escalations.discard(grant)
+                return True
         return False
 
     def session_grants(self) -> dict[str, list[str]]:
         """会话授权的快照，给只读面（serve 的 GET /permissions）用。"""
-        return {"tools": sorted(self.session_allowed), "commands": sorted(self.session_commands)}
+        return {
+            "tools": sorted(self.session_allowed),
+            "commands": sorted(self.session_commands),
+            "escalations": sorted(_escalation_name(grant) for grant in self.session_escalations),
+        }
 
     def add_persistent(self, rule: Rule) -> Path:
         """把规则追加到用户级规则文件并立即生效。
@@ -1209,6 +1272,11 @@ class Permissions:
             lines.append("会话内已全部允许：" + ", ".join(sorted(self.session_allowed)))
         if self.session_commands:
             lines.append("会话内已放行的命令：" + ", ".join(sorted(self.session_commands)))
+        if self.session_escalations:
+            lines.append(
+                "会话内已放行的沙箱升权："
+                + ", ".join(sorted(_escalation_name(grant) for grant in self.session_escalations))
+            )
         if not lines:
             lines.append("没有配置任何权限规则（写文件/执行命令走逐次确认）。")
             lines.append(f"规则文件：{user_rules_path()}")

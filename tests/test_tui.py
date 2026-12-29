@@ -1350,15 +1350,32 @@ class TestTuiFrontend(AgentTestCase):
             "要升权执行这条命令吗？",
         )
 
-    def test_escalation_only_offers_one_time_approval(self) -> None:
+    def test_escalation_offers_once_or_session_but_no_persistent_rule(self) -> None:
         tui = self.make_tui()
         args = {"command": "ps -ax", "sandbox_permissions": "danger-full-access"}
         with mock.patch.object(tui, "_inline_select", return_value="once") as select:
             self.assertIs(tui.confirm("bash", args), True)
-        options = {item[0] for item in select.call_args.args[1]}
-        self.assertEqual(options, {"once", "deny", "never"})
+        options = {item[0]: item[1] for item in select.call_args.args[1]}
+        self.assertEqual(set(options), {"once", "session", "deny", "never"})
+        #  选项文案说的是后果（不套沙箱），不是档位名
+        self.assertIn("ps 不套沙箱执行", options["session"])
+        self.assertEqual(tui.permissions.session_escalations, set())
 
-    def test_escalation_text_fallback_does_not_grant_session(self) -> None:
+        with mock.patch.object(tui, "_inline_select", return_value="session"):
+            self.assertIs(tui.confirm("bash", args), True)
+        self.assertEqual(tui.permissions.session_escalations, {("ps", "danger-full-access")})
+        self.assertEqual(tui.permissions.session_commands, set())
+
+    def test_escalation_of_a_script_run_only_offers_one_time_approval(self) -> None:
+        tui = self.make_tui()
+        args = {"command": "python3 deploy.py", "sandbox_permissions": "danger-full-access"}
+        with mock.patch.object(tui, "_inline_select", return_value="once") as select:
+            self.assertIs(tui.confirm("bash", args), True)
+        options = {item[0] for item in select.call_args.args[1]}
+        self.assertNotIn("session", options)
+        self.assertNotIn("always", options)
+
+    def test_escalation_text_fallback_grants_only_the_escalation(self) -> None:
         tui = self.make_tui()
         tui._confirm_session = mock.Mock()
         tui._confirm_session.prompt.return_value = "a"
@@ -1367,7 +1384,8 @@ class TestTuiFrontend(AgentTestCase):
             self.assertIs(tui.confirm("bash", args), True)
         prompt = tui._confirm_session.prompt.call_args.args[0][0][1]
         self.assertIn("升权执行", prompt)
-        self.assertNotIn("本会话都允许", prompt)
+        self.assertIn("本会话都允许", prompt)
+        self.assertEqual(tui.permissions.session_escalations, {("ps", "danger-full-access")})
         self.assertEqual(tui.permissions.session_commands, set())
 
     def test_text_fallback_remembers_ordinary_session_grant(self) -> None:
@@ -2257,6 +2275,37 @@ class TestStreamStyler(unittest.TestCase):
             style = rendered.get_style_at_offset(console, offset)
             self.assertFalse(style.bold)
             self.assertIsNone(style.color)
+
+    _OSC8 = __import__("re").compile(r"\x1b\]8;[^;]*;([^\x1b]*)\x1b\\")
+
+    def test_markdown_link_becomes_clickable_text_and_bare_url(self) -> None:
+        """[文字](网址) 不照原文打：文字与网址都挂终端超链接，网址明文留着且两边
+        有空格——原文里网址后面紧跟的 `)**，` 会被终端的网址识别一起吞进去。"""
+        url = "https://vercel.com/oauth/device?user_code=ABCD-EFGH"
+        text = f"**请先[点击这里授权登录]({url})**，授权完成后告诉我。\n"
+        for chunk in (1, 3, 7, 500):
+            with self.subTest(chunk=chunk):
+                out = self.stream(text, chunk)
+                targets = {target for target in self._OSC8.findall(out) if target}
+                self.assertEqual(targets, {url})
+                plain = self._ANSI.sub("", self._OSC8.sub("", out))
+                self.assertEqual(
+                    plain, f"● 请先点击这里授权登录 {url} ，授权完成后告诉我。\n"
+                )
+
+    def test_brackets_that_are_not_links_stay_verbatim(self) -> None:
+        text = "见 [1] 与 arr[0](x)，[没闭合的方括号\n[文字](ftp://not-http)\n"
+        for chunk in (1, 4, 500):
+            with self.subTest(chunk=chunk):
+                out = self.stream(text, chunk)
+                self.assertEqual(self._OSC8.findall(out), [])
+                self.assertEqual(self._ANSI.sub("", out), self.blocked(text))
+
+    def test_link_whose_text_is_the_url_prints_once(self) -> None:
+        url = "https://example.com/a_(b)"
+        out = self.stream(f"[{url}]({url}) 结束\n", 5)
+        plain = self._ANSI.sub("", self._OSC8.sub("", out))
+        self.assertEqual(plain, f"● {url} 结束\n")
 
     def test_unclosed_fence_and_partial_line_flush_on_end(self) -> None:
         """围栏没闭合 / 末行没换行：TextEnd 要把攒着的东西全打出来。"""

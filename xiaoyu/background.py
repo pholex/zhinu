@@ -227,6 +227,9 @@ class BackgroundTask:
     input_eof: bool = False
     input_lock: threading.Lock = field(default_factory=threading.Lock)
     output_thread: threading.Thread | None = None
+    #  失败收尾时拿日志尾巴去问一句「这像不像某类已知的失败」，答案接在完成通知后面。
+    #  由起任务的一方给（它才知道这条命令套没套沙箱）；本模块不懂沙箱
+    failure_hint: Callable[[str], str] | None = None
 
     @property
     def status(self) -> str:
@@ -365,6 +368,7 @@ class TaskManager:
         interactive: bool = False,
         tty: bool = False,
         is_push: bool = False,
+        failure_hint: Callable[[str], str] | None = None,
     ) -> "BackgroundTask | str":
         """拉起后台进程。成功返回任务；失败返回错误文本（交给模型自愈）。"""
         if tty and (os.name == "nt" or not interactive):
@@ -426,6 +430,7 @@ class TaskManager:
             log_path=log_path,
             proc=proc,
             interactive=interactive, input_fd=master, is_push=is_push,
+            failure_hint=failure_hint,
         )
         with self._lock:
             self._tasks[task_id] = task
@@ -636,12 +641,28 @@ class TaskManager:
             hint = ""
             if task.exit_code not in (0, None) and seconds < 1.0:
                 hint = "\n（不到 1 秒就退出了：检查命令是否有误、或 kill 模式是否匹配到了自己。）"
+            #  失败原因常常只在日志里（设备登录走完了、最后一步写凭证被沙箱拒）：
+            #  不点破，模型就只看到一个 exit 1，再让用户把整套流程重走一遍
+            if task.exit_code not in (0, None) and task.failure_hint is not None:
+                with contextlib.suppress(Exception):
+                    hint += task.failure_hint(self._log_tail(task.log_path))
             text = (
                 f'后台任务 "{task.task_id}" 已完成（exit {task.exit_code}）。\n'
                 f"命令：{task.command} | 用时 {seconds:.1f}s\n"
                 f'用 task_output(task_ids=["{task.task_id}"]) 查看完整输出。{hint}'
             )
         self.notify(text, f"task-done-{task.task_id}")
+
+    @staticmethod
+    def _log_tail(path: Path, limit: int = 8192) -> str:
+        """日志最后一段（解码带兜底）；读不到返回空串。"""
+        try:
+            with path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - limit))
+                return handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
 
     def _tail_monitor(self, task: BackgroundTask) -> None:
         """轮询日志文件，把新行批量转成通知（文件游标是唯一的增量语义）。"""

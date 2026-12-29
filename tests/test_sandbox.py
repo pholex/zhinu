@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -686,6 +687,37 @@ class BashToolIntegrationTest(unittest.TestCase):
         self.assertFalse(victim.exists())
         #  失败要带沙箱说明，否则模型会把 EPERM 当命令写错而反复重试
         self.assertIn("沙箱提示", output)
+
+    def _background_notice(self, box: Toolbox, args: dict) -> str:
+        notices: list[str] = []
+        box.tasks.notify = lambda text, key: notices.append(text)
+        self.addCleanup(box.tasks.shutdown)
+        started = box.run("bash", {"run_in_background": True, **args})
+        self.assertIn("后台任务已启动", started)
+        deadline = time.monotonic() + 15
+        while not notices and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(notices, "后台任务没有发完成通知")
+        return notices[0]
+
+    def test_background_task_denied_by_sandbox_says_so_in_its_notice(self):
+        """后台命令（登录这类交互流程都走这条路）最后一步写家目录被拒：完成通知要
+        点明是沙箱拦的、可以升权重试。只给一个 exit 1，模型得自己翻日志才知道，
+        用户已经在浏览器里走完的授权就白做了。"""
+        victim = home_probe("xiaoyu_bg_probe")
+        self.addCleanup(lambda: victim.exists() and victim.unlink())
+        notice = self._background_notice(Toolbox(self.config), {"command": f"echo token > {victim}"})
+        self.assertFalse(victim.exists())
+        self.assertIn("沙箱提示", notice)
+        self.assertIn("sandbox_permissions", notice)
+
+    def test_background_task_outside_sandbox_gets_no_sandbox_hint(self):
+        self.config.sandbox = False
+        notice = self._background_notice(
+            Toolbox(self.config), {"command": "echo 'Operation not permitted' >&2; exit 1"}
+        )
+        self.assertIn("exit 1", notice)
+        self.assertNotIn("沙箱提示", notice)
 
     def test_sandbox_can_be_disabled(self):
         self.config.sandbox = False

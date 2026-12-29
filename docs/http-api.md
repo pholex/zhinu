@@ -215,11 +215,17 @@ token 的一方放得开的，只有模型真实尝试过、且范围推得出�
 `400`，挂起项不消费。只认 `session_scope` 的老客户端照旧工作。粗档位落下后 `granted.tools`
 里记的就是 `browser:*`，`DELETE …/granted/browser:*` 收回。
 
+**沙箱升权的会话内放行**：带 `sandbox_permissions` 的 `bash` 调用同样可以回
+`allow_session`，`session_scope` 是一句说后果的文案（`vercel 不套沙箱执行`）。落下的是
+（命令头, 档位），记在 `granted.escalations` 里，形如 `danger-full-access:vercel`，收回时
+`DELETE …/granted/danger-full-access:vercel`。它只管升权，不等于这条命令免确认；
+解释器跑脚本、复合命令这类推不出范围的升权 `session_scope` 为 `null`。
+
 已放开哪些、怎么收回：
 
 ```bash
 curl -s $BASE/session/$SID/permissions -H "$AUTH"
-# → {"pending": [...], "granted": {"tools": ["browser_type"], "commands": ["git status"]}, "rules": ["allow write_file(src/*)", ...]}
+# → {"pending": [...], "granted": {"tools": ["browser_type"], "commands": ["git status"], "escalations": ["danger-full-access:vercel"]}, "rules": ["allow write_file(src/*)", ...]}
 curl -X DELETE $BASE/session/$SID/permissions/granted/browser_type -H "$AUTH"   # 204；没有这条是 404
 ```
 
