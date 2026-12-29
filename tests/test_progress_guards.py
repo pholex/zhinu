@@ -62,6 +62,89 @@ class StallDetectionTest(ProgressGuardTestCase):
         self.assertIn("除数字、时间戳外", outputs[2])
 
 
+class IdleNoteTest(StallDetectionTest):
+    """命令各不相同、退出码都是 0（报错被管道盖住）、模型一句正文不写：原有三道
+    检测都看不见的空转。"""
+
+    ERR = 'Error: The value of "err" is out of range. It must be a negative integer. Received 1'
+
+    def ok(self, body: str) -> str:
+        return f"exit_status: 0\nstdout:\nVercel CLI 56.5.0\n{body}"
+
+    def test_same_error_line_across_different_commands_is_flagged_once(self) -> None:
+        agent = self.build_with_fake_bash(
+            [self.ok(self.ERR), self.ok("别的输出"), self.ok(f"Retrieving project…\n{self.ERR}"),
+             self.ok(self.ERR), self.ok(self.ERR)]
+        )
+        outputs = [self._run(agent, "bash", {"command": f"vercel cmd{i} 2>&1 | tail -3"}) for i in range(5)]
+        self.assertTrue(all("[提示]" not in text for text in outputs[:3]), outputs[:3])
+        self.assertIn("同一条报错已在本轮 3 条不同的命令里原样出现", outputs[3])
+        self.assertIn(self.ERR, outputs[3].split("[提示]")[1])
+        self.assertNotIn("[提示]", outputs[4])  # 同一条只提醒一次
+
+    def test_same_line_twice_in_one_output_counts_once(self) -> None:
+        agent = self.build_with_fake_bash([self.ok(f"{self.ERR}\n== team ==\n{self.ERR}")] * 2)
+        outputs = [self._run(agent, "bash", {"command": f"vercel api {i}"}) for i in range(2)]
+        self.assertTrue(all("[提示]" not in text for text in outputs), outputs)
+
+    def test_grepped_source_lines_are_not_error_lines(self) -> None:
+        hit = 'src/a.py:12:    raise ValueError("Error: bad input")\nsrc/b.py:3:# error: 历史遗留'
+        agent = self.build_with_fake_bash([self.ok(hit)] * 4)
+        outputs = [self._run(agent, "bash", {"command": f"grep -rn error src{i}"}) for i in range(4)]
+        self.assertTrue(all("[提示]" not in text for text in outputs), outputs)
+
+    def test_silent_rounds_ask_for_a_progress_line(self) -> None:
+        rounds = type(self.build([]))._SILENT_ROUNDS
+        agent = self.build_with_fake_bash([self.ok(f"输出 {i}") for i in range(rounds * 2 + 1)])
+        outputs = []
+        for index in range(rounds):
+            agent._note_round("")
+            outputs.append(self._run(agent, "bash", {"command": f"cmd {index}"}))
+        self.assertTrue(all("[提示]" not in text for text in outputs[:-1]), outputs[:-1])
+        self.assertIn(f"已连续 {rounds} 轮只调用工具", outputs[-1])
+        #  说过话就清零：再闷 rounds-1 轮不提醒
+        agent._note_round("先说明一下进展。")
+        for index in range(rounds - 1):
+            agent._note_round("")
+            self.assertNotIn("[提示]", self._run(agent, "bash", {"command": f"again {index}"}))
+
+    def test_turn_loop_counts_tool_only_replies(self) -> None:
+        """走完整的一轮：模型连着只发工具调用，到阈值那一轮的工具结果里出现提醒；
+        中途带过一句正文的那一轮从头数。"""
+        from .test_agent_paths import call_fragment, chunk
+
+        rounds = type(self.build([]))._SILENT_ROUNDS
+
+        def tool_only(index: int):
+            args = json.dumps({"pattern": f"*{index}.py"})
+            return [chunk(tool_calls=[call_fragment(0, f"c{index}", "list_files", args)])]
+
+        def run(script: list) -> list[str]:
+            agent = self.build(script)
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent.send("查一下")
+            return [m["content"] for m in agent.messages if m["role"] == "tool"]
+
+        silent = run([*[tool_only(i) for i in range(rounds)], [chunk(content="查完了")]])
+        self.assertEqual(len(silent), rounds)
+        self.assertTrue(all("只调用工具" not in text for text in silent[:-1]))
+        self.assertIn(f"已连续 {rounds} 轮只调用工具", silent[-1])
+
+        spoke = tool_only(rounds)
+        spoke[0] = chunk(content="先看到这些，继续查。", tool_calls=spoke[0].choices[0].delta.tool_calls)
+        talking = run([*[tool_only(i) for i in range(3)], spoke,
+                       *[tool_only(i + 10) for i in range(rounds - 1)], [chunk(content="查完了")]])
+        self.assertTrue(all("只调用工具" not in text for text in talking), talking)
+
+    def test_quiet_sub_agent_is_not_asked_to_narrate(self) -> None:
+        rounds = type(self.build([]))._SILENT_ROUNDS
+        agent = self.build_with_fake_bash([self.ok(f"输出 {i}") for i in range(rounds)])
+        agent.quiet = True
+        for index in range(rounds):
+            agent._note_round("")
+            self.assertNotIn("[提示]", self._run(agent, "bash", {"command": f"cmd {index}"}))
+
+
 class WaitStallTest(StallDetectionTest):
     """先 sleep 再查、结果却和等待前一样：每次 sleep 秒数不同、退出码又是 0，
     打转检测和无进展检测都看不见。"""

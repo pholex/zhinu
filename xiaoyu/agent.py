@@ -1441,6 +1441,11 @@ class Agent:
         self._fail_streak = 0
         #  无进展检测：bash 连续失败的输出指纹（抹掉数字/哈希后）与连续次数
         self._stall_fp, self._stall_count = "", 0
+        #  空转检测（见 _idle_note）：连续多少轮只调工具没写正文、提醒是否待发；
+        #  本轮各条报错行在多少条 bash 输出里出现过、哪些已经提醒过
+        self._silent_rounds, self._silent_due = 0, False
+        self._error_lines: dict[str, int] = {}
+        self._error_noted: set[str] = set()
         #  空等检测：本轮 bash 输出的指纹（整段与末行）、"等完结果没变"的次数与合计秒数
         self._wait_seen: set[str] = set()
         self._wait_unchanged, self._wait_seconds = 0, 0.0
@@ -2972,6 +2977,7 @@ class Agent:
         self._exec_evidence = 0
         self._fail_streak_tool, self._fail_streak = "", 0
         self._stall_fp, self._stall_count = "", 0
+        self._reset_idle()
         self._wait_seen = set()
         self._wait_unchanged, self._wait_seconds = 0, 0.0
         self._turn_mutations = 0
@@ -4099,6 +4105,7 @@ class Agent:
         #  失败流与改动证据同样按轮归零：上一轮的失败/改动不该影响这一轮的判定
         self._fail_streak_tool, self._fail_streak = "", 0
         self._stall_fp, self._stall_count = "", 0
+        self._reset_idle()
         self._wait_seen = set()
         self._wait_unchanged, self._wait_seconds = 0, 0.0
         self._turn_mutations = 0
@@ -4379,6 +4386,7 @@ class Agent:
                 continue
 
             output_failures = self.output_contract.failures if self.output_contract else 0
+            self._note_round(media.text_of(message.get("content")))
             with self.toolbox.tool_batch():
                 for call in calls:
                     #  同一批里后面的调用不该在打断之后照跑
@@ -6729,6 +6737,74 @@ class Agent:
             )
         return ""
 
+    #  空转检测：连续这么多轮只调工具、没写一句正文就提醒一次（之后每满一次再提醒）；
+    #  同一条报错行在这么多条不同命令的输出里出现就提醒一次
+    _SILENT_ROUNDS = 8
+    _ERROR_RECUR = 3
+    #  行首就是报错的行才算（Error: … / fatal: … / XxxError: …）。grep 出来的源码行
+    #  以「文件:行号:」开头，不在此列——否则搜几遍带 error 字样的代码就会误报
+    _ERROR_LINE = re.compile(r"^\s*(?:[\w.]*(?:Error|Exception)|error|ERROR|fatal|FATAL|panic)\b\s*:\s*\S")
+    _ERROR_LINE_CLIP = 200
+
+    def _reset_idle(self) -> None:
+        self._silent_rounds, self._silent_due = 0, False
+        self._error_lines = {}
+        self._error_noted = set()
+
+    def _note_round(self, text: str) -> None:
+        """一批工具调用开跑之前记一笔：这条回复有没有正文。
+
+        只管面向用户的 agent：子 agent（quiet）的读者是父 agent，闷头干到收尾才交
+        结论是正常的。
+        """
+        if text.strip() or self.quiet:
+            self._silent_rounds, self._silent_due = 0, False
+            return
+        self._silent_rounds += 1
+        if self._silent_rounds % self._SILENT_ROUNDS == 0:
+            self._silent_due = True
+
+    def _idle_note(self, name: str, raw: str) -> str:
+        """空转提醒：现有三道检测（原样重复 / 连续 ERROR / 连续同样的非零退出）都
+        看不见的那一种——命令各不相同、退出码都是 0（报错被 `| tail` 之类盖住），
+        模型一句话不说地沿着同一条报错越挖越深，用户只看得到一串命令。
+
+        两个信号各自提醒：
+        - 连续多轮没有正文：请它交代进展，能答的先答；
+        - 同一条报错行在多条不同命令里原样出现：换写法没用，先判根因。
+        """
+        notes = ""
+        if name == "bash":
+            seen: set[str] = set()
+            for line in raw.splitlines():
+                if not self._ERROR_LINE.match(line):
+                    continue
+                key = self._VOLATILE.sub("#", line.strip())[: self._ERROR_LINE_CLIP]
+                if key in seen:
+                    continue
+                seen.add(key)
+                self._error_lines[key] = self._error_lines.get(key, 0) + 1
+                if self._error_lines[key] >= self._ERROR_RECUR and key not in self._error_noted:
+                    self._error_noted.add(key)
+                    notes += (
+                        f"\n\n[提示] 同一条报错已在本轮 {self._error_lines[key]} 条不同的命令里原样出现："
+                        f"{line.strip()[: self._ERROR_LINE_CLIP]}\n"
+                        "换命令写法没有改变它。先判断根因属于哪一类（凭证过期、权限、沙箱拦截、环境），"
+                        "不要顺着它去翻实现细节；绕不过去就把已确认的结论和卡点告诉用户。"
+                    )
+                    if self.session_log:
+                        self.session_log.event("tool_error_recurring", count=self._error_lines[key])
+        if self._silent_due:
+            self._silent_due = False
+            notes += (
+                f"\n\n[提示] 你已连续 {self._silent_rounds} 轮只调用工具、没有写一句正文，"
+                "用户此刻只看得到一串命令。下一条回复先用一两句话交代：已经确认了什么、正在查什么；"
+                "用户的问题里现在就能回答的部分先回答，再继续。"
+            )
+            if self.session_log:
+                self.session_log.event("tool_silent_streak", count=self._silent_rounds)
+        return notes
+
     #  空等检测：一条前台 bash 里 sleep 合计达到这个秒数，才算"等一会儿再查"
     _WAIT_MIN_SECONDS = 10
     #  "等完结果没变"达到这个次数提示 / 要求收敛
@@ -7461,6 +7537,8 @@ class Agent:
             output += stall_note
             if self.session_log:
                 self.session_log.event("tool_stall", tool=name, count=self._stall_count)
+        if idle_note := self._idle_note(name, raw_output):
+            output += idle_note
         if wait_note := self._wait_note(name, args, raw_output):
             output += wait_note
             if self.session_log:
