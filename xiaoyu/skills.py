@@ -11,6 +11,8 @@
 - frontmatter 用零依赖解析：只认 `---` 块里平铺的 `key: value`，够用就好
 - 插件包里的技能带命名空间前缀（`aws-core:aws-cdk`）：两家插件各带一个同名技能
   也不会互相顶掉，模型看到的名字就是调用的名字
+- 随包分发的技能（`builtin_skills/`）排在最后：提示词里点名的能力（playbook）得有落点，
+  但用户自己装的同名技能永远胜出，被盖掉时不算撞名
 """
 
 from __future__ import annotations
@@ -26,6 +28,9 @@ from . import fsguard, plugins, tokens
 from .config import home_dir, project_levels, user_config_dir
 from .invisible import strip_invisible
 
+#  随包分发的技能目录。只放提示词里点名、缺了就成空话的那几个；别的走插件包
+BUILTIN_DIR = Path(__file__).resolve().parent / "builtin_skills"
+
 #  插件命名空间与技能名之间的分隔符（`<插件>:<技能>`，业界通行形态）
 NAMESPACE_SEP = ":"
 
@@ -40,6 +45,7 @@ class Skill:
     #  负例（"别用于…"）：写进索引帮模型排除误触发。实测负例能显著降低误选，
     #  且比在 description 里堆正例更省——它落在描述尾部，预算紧张时最先被截掉
     when_not: str = ""
+    builtin: bool = False  # 随包分发的
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,7 @@ class SkillSource:
     directory: Path
     plugin: str | None = None
     project: bool = False
+    builtin: bool = False
 
 
 #  工作区里放技能的位置（相对层链上的每一层）：小羽自己的目录在前，跨客户端约定的在后
@@ -98,21 +105,24 @@ def has_project_skills(workspace: Path) -> bool:
 
 
 def skill_sources(workspace: Path | None = None) -> list[SkillSource]:
-    """全部扫描来源：散装目录在前，工作区自带的居中，插件包在后。
+    """全部扫描来源：散装目录在前，工作区自带的居中，插件包在后，随包分发的垫底。
 
     插件排后面不是因为它次要，而是因为它带命名空间、本来就不会和散装技能撞名——
     排序只决定散装目录之间谁胜出。
 
     `workspace` 给了才扫工作区自带的技能；要不要给由调用方按信任门的结论定
-    （不信任的工作区传 None）。XIAOYU_SKILLS_DIR 指定了技能目录时不扫工作区：
-    那个开关的语义就是"只认它"。
+    （不信任的工作区传 None）。XIAOYU_SKILLS_DIR 指定了技能目录时不扫工作区，
+    也不带随包分发的：那个开关的语义就是"只认它"，测试与评测靠它隔离。
     """
+    isolated = bool(os.environ.get("XIAOYU_SKILLS_DIR", "").strip())
     sources = [SkillSource(directory) for directory in skill_dirs()]
-    if workspace is not None and not os.environ.get("XIAOYU_SKILLS_DIR", "").strip():
+    if workspace is not None and not isolated:
         sources += [
             SkillSource(directory, project=True) for directory in project_skill_dirs(workspace)
         ]
     sources += [SkillSource(path, plugin=name) for name, path in plugins.installed_skill_dirs()]
+    if not isolated:
+        sources.append(SkillSource(BUILTIN_DIR, builtin=True))
     return sources
 
 
@@ -392,6 +402,9 @@ def _scan(
                 if skip:
                     continue
             if name in found:
+                if source.builtin:
+                    #  用户（或工作区）有一份同名的：那是有意替换，不是装重了
+                    continue
                 print(
                     f"[技能 {name!r} 撞名：用 {found[name].path}，忽略 {skill_md}]",
                     file=sys.stderr,
@@ -404,6 +417,7 @@ def _scan(
                 plugin=source.plugin,
                 project=source.project,
                 when_not=meta.get("when_not", "").strip(),
+                builtin=source.builtin,
             )
     return list(found.values()), disabled
 

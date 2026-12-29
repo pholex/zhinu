@@ -84,6 +84,12 @@ class IsolatedConfigTest(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        #  随包分发的技能不是装卸用例要看的：指到不存在的目录，扫描结果才只含装进来的包
+        from xiaoyu import skills as skills_module
+
+        patcher = mock.patch.object(skills_module, "BUILTIN_DIR", self.root / "no-builtins")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_cli(self, argv: list[str], tty: bool = False) -> tuple[int, str, str]:
         """跑一条 plugin 子命令，捕获输出。

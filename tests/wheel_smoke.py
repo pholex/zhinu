@@ -58,6 +58,7 @@ RUNTIME_DEPENDENCY_COUNT = 4
 #  package-data 已覆盖
 RUNTIME_DATA = {
     "xiaoyu/docs/extending.md": "agent.py 把它的绝对路径写进 system prompt",
+    "xiaoyu/builtin_skills/playbook/SKILL.md": "skills.py 把 builtin_skills/ 当作垫底的技能来源扫描",
     "xiaoyu/evals/models.example.json": "evals/models.py 找不到本机数据时的兜底",
 }
 
