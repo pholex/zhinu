@@ -380,8 +380,14 @@ MEMORY_TOOL_RULES = """
 记忆（remember）：
 - 用户要你记住一件事时直接调用 remember，不必去找命令行入口。一件事一条，一两句话，
   写成以后的会话单独看也看得懂的样子。用户只在这一次做的选择不写成「优先」「一律」；
-  成套的操作步骤提议写进技能或 playbook，不进记忆。
-- 用户要你整理记忆时，用 replaces 把重复、过长、过时的换成更短的一条，一次只动一处。
+  成套的操作步骤（怎么切换、怎么部署、怎么排查）提议写进技能或 playbook，项目里有
+  runbook 目录就写成 runbook，不进记忆；用户仍要记就照记，同时说一句它更适合放哪。
+- 要照做的话（带「不要」「先…再…」的）记成 preference 或 lesson，写成「什么情况下，
+  做什么」，不并进 fact；记踩过的坑时写明原因核实过没有，没核实就写「原因未确认」。
+- 用户要你整理记忆时，用 replaces 把重复、过长、过时的换成更短的一条，一次只动一处；
+  自己拿主意时规矩和事实不合成一条，用户点名要合的照合，合完说一句哪部分更适合分开。
+- 发现某条记忆与这次看到的事实不符，或没照它做而返了工：收尾时指出是哪一条、哪里不对，
+  给出改写后的原文，问用户要不要替换。用户同意了再用 replaces 改，不自己先改。
 - 每条有字数上限，合并出来的也一样：先自己压缩措辞再提交。压不进去就不要硬删内容，
   告诉用户哪部分放不下，由他决定拆成两条还是舍掉。"""
 
@@ -1948,7 +1954,8 @@ class Agent:
                     name="remember",
                     description=(
                         "把一句话记进用户的个人记忆，以后每场终端会话开场都带上。提交即生效，"
-                        "不再经用户确认，所以只在用户要你记、要你整理时用，写你有把握的、短的。"
+                        "不再经用户确认，所以只在用户要你记、要你整理、或同意了你提出的改写时用，"
+                        "写你有把握的、短的。"
                         "不要记密钥、密码。"
                     ),
                     parameters={
@@ -1962,8 +1969,8 @@ class Agent:
                                 "type": "string",
                                 "enum": list(personal_memory.KINDS),
                                 "description": (
-                                    "preference = 用户要你今后照做的规矩；lesson = 踩过的坑；"
-                                    "fact = 关于环境或项目的事实（不带给子 agent）"
+                                    "preference = 用户要你今后照做的规矩；lesson = 踩过的坑和该怎么做；"
+                                    "fact = 关于环境或项目的事实，不含要照做的规矩（不带给子 agent）"
                                 ),
                             },
                             "scope": {
@@ -5264,7 +5271,8 @@ class Agent:
         if self.config.enable_memory:
             self.config.personal_memory, self.config.memory_rules = loaded.text, loaded.rules
         tail = "" if self.config.enable_memory else "；载入已关（XIAOYU_ENABLE_MEMORY=0），以后的会话不会带上"
-        return f"已记住，现有 {loaded.count} 条，共 {loaded.used}/{personal_memory.BUDGET} 字{tail}"
+        hint = personal_memory.PROCEDURE_HINT if personal_memory.looks_procedural(str(text or "")) else ""
+        return f"已记住，现有 {loaded.count} 条，共 {loaded.used}/{personal_memory.BUDGET} 字{tail}{hint}"
 
     def _new_context(self, notes: Any = "", **extra: Any) -> str:
         """new_context 的 handler：只登记请求，换窗口在本批工具结果入历史后进行。"""
