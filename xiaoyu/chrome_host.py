@@ -11,7 +11,7 @@ SSE / 浏览器桥连 serve——这里只是启动器，不在 stdio 上跑会�
 - 鉴权两层：谁能连 host 由 Chrome 按清单的 `allowed_origins` 把关；HTTP 那层照旧要
   token，挡本机别的进程。token 只在 0600 的状态文件和 serve 的环境变量里，不进 argv。
 - workspace root 与审批档在 `xiaoyu chrome install` 时由命令行定，扩展发来的消息改不了：
-  消息里只认 `type`。
+  消息里只认 `type`（`ensure` / `restart` / `status`）。
 - 拉起的 serve 脱离本进程的会话组（Chrome 会收拾 host 的进程组），之后常驻；版本或
   安装配置和当前不一致时直接重启（正在跑的那一轮会断，会话清单落盘可恢复）。
 
@@ -386,9 +386,13 @@ def start(cfg: HostConfig, *, timeout: float = START_TIMEOUT,
                     detail=_tail(log_path))
 
 
-def ensure(*, timeout: float = START_TIMEOUT, grace: float = STOP_GRACE,
+def ensure(*, timeout: float = START_TIMEOUT, grace: float = STOP_GRACE, force: bool = False,
            argv_for: Callable[[HostConfig, int, Path | None], list[str]] | None = None) -> dict[str, Any]:
-    """复用在跑的 serve，或拉起一个；版本 / 安装配置不一致就重启。返回给扩展的回复。"""
+    """复用在跑的 serve，或拉起一个；版本 / 安装配置不一致就重启。返回给扩展的回复。
+
+    `force`：在跑的那个即使版本和配置都对得上也换掉（扩展里的「重启」）。从源码目录
+    安装的人改了代码而版本号没变、或 serve 卡住时，没有别的办法让它重新加载。
+    """
     cfg = load_config()
     if cfg is None:
         raise HostError("not_installed", "没有安装配置：在终端跑一次 xiaoyu chrome install")
@@ -398,11 +402,11 @@ def ensure(*, timeout: float = START_TIMEOUT, grace: float = STOP_GRACE,
         if state is not None and pid_alive(state["pid"]):
             body = probe(state["port"], state["token"])
             ours = body is not None and str(body.get("root")) == state.get("workspace")
-            if ours and body.get("version") == current_version() \
+            if ours and not force and body.get("version") == current_version() \
                     and state.get("fingerprint") == cfg.fingerprint():
                 return _reply(state, started=False)
             if ours:
-                #  版本或配置变了：直接重启（2026-11 定，正在跑的那一轮会断）。
+                #  版本或配置变了，或扩展点名要重启：直接重启（2026-11 定，正在跑的那一轮会断）。
                 #  只停确认是自家的进程——对不上 token 的 pid 可能已被别的进程复用
                 stop(state["pid"], grace=grace)
                 restarted = True
@@ -492,6 +496,8 @@ def handle(message: Any) -> dict[str, Any]:
     try:
         if kind == "ensure":
             return ensure()
+        if kind == "restart":
+            return ensure(force=True)
         if kind == "status":
             return status()
         raise HostError("unknown_type", f"不认识的消息类型：{kind!r}")

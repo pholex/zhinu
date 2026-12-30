@@ -266,6 +266,41 @@ class TestEnsure(ChromeCase):
         self.assertEqual(reply["version"], "999.0.0")
         self.assertFalse(ch.pid_alive(old))
 
+    def test_restart_message_replaces_a_healthy_serve(self):
+        """扩展点「重启」：版本和配置都没变也要换一个新进程（源码安装改了代码、serve 卡住时用）。"""
+        self.install_config()
+        first = self.ensure()
+        old = ch.load_state()["pid"]
+        real = ch.ensure
+        #  handle 走真的 ensure，只把假 serve 的启动参数塞进去
+        with mock.patch.object(ch, "ensure", lambda **kw: real(argv_for=self.argv_for, timeout=10.0, **kw)):
+            reply = ch.handle({"type": "restart"})
+        self.pids.append(ch.load_state()["pid"])
+        self.assertTrue(reply["ok"] and reply["started"] and reply["restarted"])
+        self.assertFalse(ch.pid_alive(old))
+        self.assertNotEqual(ch.load_state()["pid"], old)
+        self.assertNotEqual(reply["token"], first["token"])
+        #  重启之后的普通连接复用新进程，不会再重启一次
+        again = self.ensure()
+        self.assertFalse(again["started"] or again["restarted"])
+        self.assertEqual(again["token"], reply["token"])
+
+    def test_restart_message_with_nothing_running_just_starts(self):
+        self.install_config()
+        reply = self.ensure(force=True)
+        self.assertTrue(reply["started"])
+        self.assertFalse(reply["restarted"])
+
+    def test_restart_leaves_a_foreign_process_alone(self):
+        """状态文件里的 pid 对不上 token（已被别的进程复用）：强制重启也不去停它。"""
+        self.install_config()
+        self.ensure()
+        state = ch.load_state()
+        ch._write_private_json(ch.state_path(), {**state, "token": "x" * 32})
+        self.pids.append(state["pid"])
+        self.ensure(force=True)
+        self.assertTrue(ch.pid_alive(state["pid"]))
+
     def test_config_change_restarts(self):
         self.install_config()
         self.ensure()
