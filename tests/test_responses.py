@@ -507,6 +507,44 @@ class TestChatPassthrough(unittest.TestCase):
                          **{responses.CACHE_KEY: "k"})
         self.assertEqual(sorted(sent), ["messages", "model"])
 
+    def send_to(self, base_url: Any, provider: str = "", **kwargs: Any) -> dict[str, Any]:
+        inner = FakeClient(FakeResponses())
+        if base_url is not None:
+            inner.base_url = base_url
+        client = Transport(inner, responses.CHAT, provider=provider)
+        client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "hi"}], **kwargs)
+        return inner.chat.completions.calls[0]
+
+    def test_chat_to_openai_declares_store_false(self) -> None:
+        """发往 OpenAI 本家的 chat 请求显式写明不留存，与 Responses 一路同口径；
+        调用方显式给了值就听调用方的。"""
+        url = "https://api.openai.com/v1/"
+        self.assertIs(self.send_to(url, "openai")["store"], False)
+        self.assertIs(self.send_to(url, "openai", store=True)["store"], True)
+
+    def test_store_follows_the_address_not_the_provider_name(self) -> None:
+        """嵌入宿主的 provider 名是 "sdk"、通用环境变量配的是别的名字——
+        落点是 OpenAI 就带；真 SDK 的 base_url 是 URL 对象不是 str。"""
+        self.assertIs(self.send_to("https://API.OpenAI.com/v1", "sdk")["store"], False)
+
+        class Url:
+            def __str__(self) -> str:
+                return "https://api.openai.com/v1/"
+
+        self.assertIs(self.send_to(Url(), "sdk")["store"], False)
+
+    def test_store_is_not_sent_to_other_chat_endpoints(self) -> None:
+        """别家的兼容端点没定义这个字段，多带一个可能换来 400。名字叫 openai
+        而地址不是、地址里只是夹着这串字、拿不到地址，都不带。"""
+        for base_url in (
+            None, "", "https://api.deepseek.com/v1", "http://localhost:8000/v1",
+            "https://api.openai.com.example.net/v1", "https://gw.example/api.openai.com/v1",
+            "http://[broken",
+        ):
+            with self.subTest(base_url=base_url):
+                self.assertNotIn("store", self.send_to(base_url, "openai"))
+
 
 class TestMaxOutputTokens(unittest.TestCase):
     """XIAOYU_MAX_OUTPUT_TOKENS：本地小模型/中转站限输出上限，超了 400。
