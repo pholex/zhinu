@@ -1393,6 +1393,40 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
                     status_code=400, detail=f"mcp_servers 里的 {spec.name!r} 被拒：{reason}"
                 )
 
+    def model_registry() -> tuple[Config, Any]:
+        """不依赖任何会话的模型路由表，配置来源与 build_agent 相同。
+
+        不做网络发现：列清单、核对模型名都发生在请求路径上，不该为此去探远端。
+        一家端点都没配时返回 (config, None)，由调用方决定怎么退化。
+        """
+        from . import providers
+
+        config = Config.from_env(workspace=cfg.root, model=cfg.model or None, base_url=cfg.base_url or None)
+        try:
+            return config, providers.build(config, discover=False)
+        except MissingConfig:
+            return config, None
+
+    def require_known_model(model: str) -> None:
+        """请求里点名的模型没有路由就当场拒绝，不等第一轮对话才失败。
+
+        通配端点接得住任何名字，这里照旧放行；一家都没配时无从判断，也放行，
+        让原有的报错路径去说清楚缺什么。
+        """
+        from .providers import UnknownModel
+
+        if not model:
+            return
+        registry = model_registry()[1]
+        if registry is None:
+            return
+        try:
+            registry.resolve(model)
+        except UnknownModel:
+            raise HTTPException(
+                422, f"模型 {model} 没有可用的已配置路由；可选项见 GET /models"
+            ) from None
+
     def apply_agent_config(config: dict[str, Any], model: str = "", mode: str = "") -> ServeConfig:
         """agent 配置叠在服务端启动参数上 → 这个会话用的 ServeConfig。
 
@@ -1603,6 +1637,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
         #  会话级预算优先于 agent 默认预算（CMA 同此）；都没有就是无预算
         if session_budget is None and agent_config.get("budget"):
             session_budget = Budget.parse(agent_config["budget"])
+        require_known_model(model)
         local = replace(apply_agent_config(agent_config, model=model, mode=mode), project_scope=scope)
         session = assemble(
             session_id,
@@ -1678,6 +1713,7 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             session_budget = Budget.parse(budget)
         except StateError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        require_known_model(model)
 
         def refuse(exc: serve_catalog.CatalogError) -> HTTPException:
             if exc.status == 423:
@@ -2595,6 +2631,28 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             raise HTTPException(status_code=503, detail="Question storage is unavailable") from None
         except OSError:
             raise HTTPException(status_code=503, detail="会话回执无法保存") from None
+
+    @app.get(
+        "/models",
+        summary="可选模型清单",
+        tags=["system"],
+        dependencies=guard,
+        operation_id="list_models",
+        responses=shape.ok(shape.ModelList),
+    )
+    async def model_list() -> dict[str, Any]:
+        config, registry = model_registry()
+        if registry is None:
+            return {"default": config.model, "models": [], "accepts_any": False}
+        return {
+            "default": config.model,
+            "models": [
+                {"id": row.model, "provider": row.owner, "provider_label": row.owner_label}
+                for row in registry.listing()
+            ],
+            #  通配端点列举不了自己有什么：清单只是已声明的那部分，别的名字也会被转发
+            "accepts_any": bool(registry.wildcards),
+        }
 
     @app.get(
         "/session",
