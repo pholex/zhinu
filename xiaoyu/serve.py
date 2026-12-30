@@ -1427,6 +1427,14 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
                 422, f"模型 {model} 没有可用的已配置路由；可选项见 GET /models"
             ) from None
 
+    def own_choices(model: str, mode: str) -> dict[str, Any]:
+        """没引用 agent 的会话在请求里点名的模型与模式。
+
+        它们随会话清单落盘，重启恢复时才接得回来；否则恢复出来的会话悄悄换成
+        服务默认值。运行中改选模型也是写进同一处（见 _drive）。
+        """
+        return {key: value for key, value in (("model", model), ("mode", mode)) if value}
+
     def apply_agent_config(config: dict[str, Any], model: str = "", mode: str = "") -> ServeConfig:
         """agent 配置叠在服务端启动参数上 → 这个会话用的 ServeConfig。
 
@@ -1630,6 +1638,8 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             except StateError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
             agent_ref = {"id": record["agent_id"], "name": record["name"], "version": version}
+        else:
+            agent_config = own_choices(model, mode)
         try:
             session_budget = Budget.parse(budget)
         except StateError as exc:
@@ -1743,13 +1753,14 @@ def create_app(cfg: ServeConfig):  # noqa: C901 - 路由表天然长，拆开反
             except serve_catalog.CatalogError as exc:
                 raise refuse(exc) from None
             history = load_messages(path)
-            local = apply_agent_config({}, model=model, mode=mode)
+            chosen = own_choices(model, mode)
+            local = apply_agent_config(chosen)
             session = assemble(
                 f"sess-{uuid.uuid4().hex[:16]}",
                 target,
                 local,
                 agent_ref=None,
-                agent_config={},
+                agent_config=chosen,
                 budget=session_budget,
                 pricing={},
                 session_log=log,

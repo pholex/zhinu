@@ -87,6 +87,32 @@ class WildcardModelsTest(ServeCase):
 
 
 @unittest.skipUnless(HAS_FASTAPI, "需要可选额外 [serve]（fastapi + uvicorn）")
+class SessionChoiceSurvivesRestartTest(ServeCase):
+    """建会话时点名的模型与模式属于这个会话：服务重启后接回来的还是它们，不是服务默认值。"""
+
+    def test_model_and_mode_given_at_creation_come_back_after_restart(self):
+        from pathlib import Path
+
+        state = Path(self.tmp) / "state"
+        self.start("text: 无所谓\n", state_dir=state)
+        chosen = self.new_session(model="picked-for-this-session", mode="auto")
+        plain = self.new_session()
+        before = self.client.get(f"/session/{chosen}").json()
+        self.assertEqual((before["model"], before["mode"]), ("picked-for-this-session", "auto"))
+        default_model = self.client.get(f"/session/{plain}").json()["model"]
+
+        self.client.__exit__(None, None, None)
+        self.start("text: 无所谓\n", state_dir=state)
+        after = self.client.get(f"/session/{chosen}").json()
+        self.assertEqual(after["detail"], "recovered")
+        self.assertEqual((after["model"], after["mode"]), ("picked-for-this-session", "auto"))
+        #  没点名的会话照旧跟服务默认值
+        untouched = self.client.get(f"/session/{plain}").json()
+        self.assertEqual((untouched["model"], untouched["mode"]), (default_model, "default"))
+        self.assertIsNone(after["agent"], "记下模型不等于引用了 agent 对象")
+
+
+@unittest.skipUnless(HAS_FASTAPI, "需要可选额外 [serve]（fastapi + uvicorn）")
 class ModelListTokenTest(ServeCase):
     token = "t-" + "unit"
 
