@@ -49,7 +49,9 @@ xiaoyu chrome install        # 默认放行 xiaoyu-chrome；别的扩展加 --ex
 
 失败回 `{"ok": false, "code": "…", "message": "…"}`，`code` 取 `not_installed`（没跑 install）、
 `serve_unavailable`（缺 `[serve]` 依赖）、`start_failed` / `start_timeout`（附 `log` 路径与 `detail`
-日志尾）、`no_port`、`unknown_type`。另有 `{type: "status"}` 只报状态、不拉起。扩展拿到
+日志尾）、`no_port`、`unknown_type`。另有 `{type: "status"}` 只报状态、不拉起；
+`{type: "restart"}` 与 `ensure` 回同样的内容，但在跑的那个 serve 即使版本和配置都没变也会被换掉
+（扩展设置里的「重启本机 serve」；正在跑的那一轮会断）。扩展拿到
 `baseUrl` 与 `token` 之后照常走 REST / SSE / 本页的 WebSocket——host 只是启动器。
 
 - 起出来的 serve 绑 `127.0.0.1`，端口从 8420 往上找空闲的（你手动起的 serve 占着也不冲突），
