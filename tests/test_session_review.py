@@ -194,6 +194,50 @@ class PipelineTest(ReviewCase):
         self.assertEqual(len(result.errors), 1)
         self.assertIn("bad 查找失败", result.errors[0])
 
+    def test_layer_comes_from_the_check_and_only_for_holding_items(self) -> None:
+        """落点由看得到原文的复核一步给；没成立的条目不标，认不出的值不照抄。"""
+        found = [finding(2, "把收信改成半小时一次"), finding(6, "修改了哪里？"), finding(8, "好，提交吧")]
+        result = self.run_review(found, [
+            {"id": 1, "verdict": "holds", "reason": "r", "layer": "check", "where": "user",
+             "layer_reason": "交付前跑一遍就能拦住"},
+            {"id": 2, "verdict": "holds", "reason": "r", "layer": "重写一遍", "where": "agent", "layer_reason": "x"},
+            {"id": 3, "verdict": "fails", "reason": "r", "layer": "design", "where": "agent", "layer_reason": "x"},
+        ])
+        self.assertEqual([(item.layer, item.where, item.layer_reason) for item in result.findings],
+                         [("check", "user", "交付前跑一遍就能拦住"), ("", "", ""), ("", "", "")])
+        text = sr.render(result, model="m", created="now")
+        self.assertEqual(text.count("  - 落点："), 1)
+        self.assertIn(f"  - 落点：{sr.LAYERS['check']}（{sr.WHERE['user']}）：交付前跑一遍就能拦住", text)
+        self.assertIn(f"{sr.LAYERS['check']} 1", text)
+
+    def test_layer_survives_a_missing_owner_or_reason(self) -> None:
+        result = self.run_review([finding(6, "修改了哪里？")],
+                                 [{"id": 1, "verdict": "holds", "reason": "r", "layer": "design", "where": "别处"}])
+        self.assertEqual((result.findings[0].layer, result.findings[0].where), ("design", ""))
+        self.assertIn(f"  - 落点：{sr.LAYERS['design']}\n", sr.render(result, model="m", created="now"))
+
+    def test_each_item_carries_the_session_date(self) -> None:
+        """复盘不知道后来改了什么：出处带上会话日期，旧问题才看得出可能已经修过。"""
+        path = self.write("a", TALK)
+        os.utime(path, (1_764_892_800, 1_764_892_800))  # 2025-12-05 UTC 零点
+        result = sr.review([sr.read_session(path)], lambda messages: (
+            json.dumps({"findings": [finding(6, "修改了哪里？")]}, ensure_ascii=False)
+            if messages[0]["content"] == sr.FIND else '{"verdicts": []}'))
+        self.assertRegex(result.findings[0].date, r"^2025-12-0[45]$")
+        text = sr.render(result, model="m", created="now")
+        self.assertIn(f"`a` L6（{result.findings[0].date}）", text)
+        self.assertIn("可能已经修过", text)
+
+    def test_check_prompt_offers_every_layer(self) -> None:
+        for key in (*sr.LAYERS, *sr.WHERE):
+            self.assertIn(f"{key}=", sr.CHECK)
+
+    def test_items_that_can_be_fixed_for_good_come_first(self) -> None:
+        def item(problem: str, layer: str) -> sr.Finding:
+            return sr.Finding("a", 1, "q", "guess", problem, "s", "holds", "r", layer)
+        ranked = sr.recurring([item("无", ""), item("人", "human"), item("改", "design"), item("写", "instruction")])
+        self.assertEqual([entry.problem for entry in ranked[0][2]], ["改", "写", "人", "无"])
+
     def test_recurring_counts_sessions_not_items(self) -> None:
         def item(session: str, category: str) -> sr.Finding:
             return sr.Finding(session, 1, "q", category, "p", "s", "holds", "r")

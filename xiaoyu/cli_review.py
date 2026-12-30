@@ -138,6 +138,8 @@ def review_command(argv: list[str]) -> int:
     print(f"找到 {len(result.findings)} 条，复核成立 {held} 条。")
     for key, sessions, items in groups:
         print(f"  {session_review.CATEGORIES[key]}：{len(items)} 条，{sessions} 场")
+    if layers := session_review.layer_counts(result.findings):
+        print("落点：" + "，".join(f"{session_review.LAYERS[key]} {count}" for key, count in layers if count))
     if result.errors:
         print(ui.warning(f"有 {len(result.errors)} 场没有跑成，见清单末尾。"))
     print(ui.secondary(f"用量：in {used[0]:,} / out {used[1]:,} tokens"))
