@@ -55,6 +55,13 @@ _LAYER_HELP = {
     "instruction": "写进提示词、技能或项目说明，靠助手照着做",
     "human": "以上都管不住，只能靠人当场把关",
 }
+#  要改的是谁的东西。不分开的话，「用户那份运维脚本的验收写错了」和「助手自己的工具
+#  有缺陷」会标成同一层，而它们要找的人、要改的仓库都不一样
+WHERE = {"agent": "小羽本身", "user": "你这边的脚本、技能或项目说明"}
+_WHERE_HELP = {
+    "agent": "助手程序本身，即它内置的工具、默认行为、界面和内置提示词",
+    "user": "用户这边的东西，即用户自己的脚本、剧本、技能、项目说明和记忆",
+}
 
 MIN_USER_MESSAGES = 3
 WORKERS = 4
@@ -101,9 +108,14 @@ CHECK = (
     "- unsure：要看工具输出或更早的内容才能判断，这里看不到。\n"
     "reason 用一句话写依据，引用具体行号。拿不准就用 unsure，不要凑成 holds。\n"
     "判为 holds 的条目再给 layer，说明这类问题该在哪一层解决，从前往后选第一个确实管得住的："
-    + "；".join(f"{key}={_LAYER_HELP[key]}" for key in LAYERS) + "。拿不准就往后选。\n"
+    + "；".join(f"{key}={_LAYER_HELP[key]}" for key in LAYERS) + "。\n"
+    "同时给 where，说明要改的是谁的东西："
+    + "；".join(f"{key}={_WHERE_HELP[key]}" for key in WHERE) + "。\n"
+    "layer_reason 用一句话说明这一层为什么管得住、更靠前的一层为什么不行；"
+    "说不出更靠前的为什么不行，就该选更靠前的那一层。\n"
     '只输出一个 JSON 对象，不要代码块：{"verdicts": [{"id": 编号, "verdict": "三选一", '
-    '"reason": "一句话", "layer": "仅 holds 时给"}]}'
+    '"reason": "一句话", "layer": "仅 holds 时给", "where": "仅 holds 时给", '
+    '"layer_reason": "仅 holds 时给"}]}'
 )
 
 
@@ -167,6 +179,7 @@ class Material:
     rows: list[Row]
     users: list[tuple[Row, str]] = field(default_factory=list)  # （用户消息，前一条回复正文）
     omitted: int = 0
+    date: str = ""  # 最后一次写入的日期；复盘不知道后来改了什么，靠它看出哪些是旧问题
 
     @property
     def session_id(self) -> str:
@@ -215,7 +228,7 @@ def read_session(path: Path, workspace: str = "") -> Material:
     for row in rows:
         if row.role == "user" and len(row.text) >= _REPEAT_PREFIX:
             heads[row.text[:_REPEAT_PREFIX]] = heads.get(row.text[:_REPEAT_PREFIX], 0) + 1
-    material = Material(path, workspace, rows)
+    material = Material(path, workspace, rows, date=time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime)))
     before = ""
     for row in rows:
         if row.role == "assistant":
@@ -290,6 +303,9 @@ class Finding:
     verdict: str = "unsure"
     reason: str = "没有得到复核结论"
     layer: str = ""  # LAYERS 的键；只有成立的条目才有，模型没给或给错就留空
+    where: str = ""  # WHERE 的键；没有落点就没有它
+    layer_reason: str = ""
+    date: str = ""
 
 
 @dataclass
@@ -349,7 +365,7 @@ def parse_findings(material: Material, content: str) -> tuple[list[Finding], int
         kept.append(Finding(
             material.session_id, line, quote,
             category if isinstance(category, str) and category in CATEGORIES else "other",
-            problem, _line(item.get("suggestion")),
+            problem, _line(item.get("suggestion")), date=material.date,
         ))
     return kept, dropped
 
@@ -420,9 +436,11 @@ def apply_verdicts(findings: list[Finding], content: str) -> None:
         if isinstance(verdict, str) and verdict in VERDICTS:
             findings[number - 1].verdict = verdict
             findings[number - 1].reason = _line(item.get("reason")) or "（没有给出理由）"
-            layer = item.get("layer")
-            findings[number - 1].layer = (
-                layer if verdict == "holds" and isinstance(layer, str) and layer in LAYERS else "")
+            layer, where = item.get("layer"), item.get("where")
+            target = findings[number - 1]
+            target.layer = layer if verdict == "holds" and isinstance(layer, str) and layer in LAYERS else ""
+            target.where = where if target.layer and isinstance(where, str) and where in WHERE else ""
+            target.layer_reason = _line(item.get("layer_reason")) if target.layer else ""
 
 
 def review(materials: list[Material], ask: Ask, progress: Callable[[str], None] = lambda text: None) -> Review:
@@ -488,6 +506,7 @@ def render(result: Review, *, model: str, created: str) -> str:
         + (f"；另有 {result.dropped} 条引文对不上原话，已作废" if result.dropped else "") + "。", "",
         "复核也是模型做的，动手改之前请自己看一眼原会话：`xiaoyu sessions inspect <会话> --all --raw`。",
         "只出现在一场里的问题多半是偶然，先别为它加规则。",
+        "复盘只看历史会话，不知道后来改了什么：出处里日期早的问题可能已经修过，先核对现状。",
     ]
     layers = layer_counts(result.findings)
     if layers:
@@ -499,8 +518,9 @@ def render(result: Review, *, model: str, created: str) -> str:
         if item.suggestion and item.verdict != "fails":
             rows.append(f"  - 建议：{item.suggestion}")
         if item.layer:
-            rows.append(f"  - 落点：{LAYERS[item.layer]}")
-        return [*rows, f"  - 出处：`{item.session_id}` L{item.line}"]
+            rows.append(f"  - 落点：{LAYERS[item.layer]}" + (f"（{WHERE[item.where]}）" if item.where else "")
+                        + (f"：{item.layer_reason}" if item.layer_reason else ""))
+        return [*rows, f"  - 出处：`{item.session_id}` L{item.line}" + (f"（{item.date}）" if item.date else "")]
 
     for key, sessions, items in recurring(result.findings):
         out += ["", f"## {CATEGORIES[key]}（{sessions} 场）", ""]
