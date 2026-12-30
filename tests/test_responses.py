@@ -507,6 +507,25 @@ class TestChatPassthrough(unittest.TestCase):
                          **{responses.CACHE_KEY: "k"})
         self.assertEqual(sorted(sent), ["messages", "model"])
 
+    def send_as(self, provider: str, **kwargs: Any) -> dict[str, Any]:
+        inner = FakeClient(FakeResponses())
+        client = Transport(inner, responses.CHAT, provider=provider)
+        client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "hi"}], **kwargs)
+        return inner.chat.completions.calls[0]
+
+    def test_direct_openai_chat_declares_store_false(self) -> None:
+        """直连 OpenAI 的 chat 请求显式写明不留存，与 Responses 一路同口径；
+        调用方显式给了值就听调用方的。"""
+        self.assertIs(self.send_as("openai")["store"], False)
+        self.assertIs(self.send_as("openai", store=True)["store"], True)
+
+    def test_store_is_not_sent_to_other_chat_endpoints(self) -> None:
+        """别家的兼容端点没定义这个字段，多带一个可能换来 400。"""
+        for provider in ("", "deepseek", "gateway", "xai"):
+            with self.subTest(provider=provider):
+                self.assertNotIn("store", self.send_as(provider))
+
 
 class TestMaxOutputTokens(unittest.TestCase):
     """XIAOYU_MAX_OUTPUT_TOKENS：本地小模型/中转站限输出上限，超了 400。

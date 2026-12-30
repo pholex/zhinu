@@ -952,6 +952,11 @@ class _Completions:
             #  （见 apply_chat_cache_control）。只改发送副本，历史原样
             messages, tools = apply_chat_cache_control(messages, tools)
         request: dict[str, Any] = {"model": model, "messages": messages, **extra}
+        if self._provider == "openai":
+            #  直连 OpenAI：把「不留存」写明，与 Responses 一路（to_request）同口径，
+            #  不依赖服务端默认值。只给这一家——别家的兼容端点没定义这个字段，
+            #  多带一个可能换来 400。调用方显式给了值就听调用方的
+            request.setdefault("store", False)
         if stream:
             request["stream"] = True
         if stream_options is not None:
