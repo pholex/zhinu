@@ -18,6 +18,7 @@ from tests.test_serve import HAS_FASTAPI, ServeCase
 TYPED: dict[str, tuple[str, str]] = {
     "health": ("200", "HealthResponse"),
     "diagnostics": ("200", "DiagnosticsResponse"),
+    "list_models": ("200", "ModelList"),
     "create_agent": ("200", "Agent"),
     "list_agents": ("200", "AgentList"),
     "get_agent": ("200", "Agent"),
@@ -230,6 +231,7 @@ class PayloadContractTest(ServeCase):
         )
         self.check("HealthResponse", client.get("/health"))
         self.check("DiagnosticsResponse", client.get("/diagnostics"))
+        self.check("ModelList", client.get("/models"))
 
         agent = self.check("Agent", client.post(
             "/agent", json={"name": "审查员", "config": {"mode": "default", "budget": {"tokens": 900000}}}

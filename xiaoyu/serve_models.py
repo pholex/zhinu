@@ -330,6 +330,22 @@ class SessionInfo(SessionStatus):
     duplicate: bool | None = Field(default=None, description="true = 幂等键命中，返回的是已有会话")
 
 
+class ModelOption(_Model):
+    id: str = Field(description="建会话时填进 model 的名字")
+    provider: str = Field(description="实际接这个名字的端点")
+    provider_label: str = Field(description="端点的显示名")
+
+
+class ModelList(_Model):
+    """建会话时可选的模型。只列已声明的；不做网络探测。"""
+
+    default: str = Field(description="不给 model 时新会话用的模型")
+    models: list[ModelOption]
+    accepts_any: bool = Field(
+        description="true = 配了通配端点，清单外的名字也会被转发过去，建会话时不校验模型名"
+    )
+
+
 class SessionList(_Model):
     sessions: list[SessionInfo]
 

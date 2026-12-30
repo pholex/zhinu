@@ -569,9 +569,10 @@ xiaoyu serve --host 0.0.0.0 --token "$TOKEN" --tls-cert fullchain.pem --tls-key 
 |---|---|---|
 | GET | `/health` | 存活探针（不需要 token；服务配了 token 而请求没带对时只回 `ok` 与 `version`，工作区路径等部署细节要带 token 才给） |
 | GET | `/diagnostics` | 进程自诊断：RSS / 线程 / fd + 在册计量（会话、在途请求、MCP 连接、后台任务）。有 token 门——它暴露负载形态 |
+| GET | `/models` | 建会话时可选的模型：`default`（不给 `model` 时用的）、`models`（已声明的，带所属端点）、`accepts_any`（配了通配端点时为 true，清单外的名字也会被转发）。不做网络探测 |
 | POST · GET | `/agent` | 新建 agent 对象 · 列出 |
 | GET · POST · DELETE | `/agent/{id}` | 详情（`?versions=true`）· 更新→新版本 · 归档 |
-| POST | `/session` | 新建会话（`workspace` / `model` / `mode`，或 `agent` 引用 + `budget`；`fork_from` 从另一个会话分叉；`adopt_from` 原地继续一段终端会话） |
+| POST | `/session` | 新建会话（`workspace` / `model` / `mode`，或 `agent` 引用 + `budget`；`model` 没有已配置的路由时返回 422；`fork_from` 从另一个会话分叉；`adopt_from` 原地继续一段终端会话） |
 | GET | `/session` | 列出会话 |
 | GET · DELETE | `/session/{id}` | 详情 · 关闭 |
 | POST | `/session/{id}/prompt` | 跑一轮，等结果 |
@@ -600,6 +601,7 @@ xiaoyu serve --workspace . --print-openapi > openapi.json
 | 响应 | 模型 |
 |---|---|
 | `/health` · `/diagnostics` | `HealthResponse` · `DiagnosticsResponse` |
+| `/models` | `ModelList`，其中每项是 `ModelOption` |
 | agent 对象 | `Agent` · `AgentList` |
 | 会话详情 · 列表 · 关闭 | `SessionInfo` · `SessionList` · `SessionClosed` |
 | `/status`、`/budget` | `SessionStatus` |
