@@ -65,8 +65,12 @@ CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     #  XIAOYU_CONTEXT_LIMIT=500000（明码标价地多花一倍钱）。
     #  改 compact_at 时记得这一格是跟着 0.7 算的。
     ("grok-4.", 280_000),
-    #  gpt-6 三兄弟官方 1,050,000 窗口，同理按压缩预算填：prompt 超 272K 整单
-    #  input/缓存 2x、output 1.5x，272K / 0.7 ≈ 388K，压缩阈值卡在悬崖之下
+    #  gpt-6 线（6.3-astra / 6.2-astra / 6.2-sol / 6.1-terra / 6-luna，前缀一并罩住）
+    #  官方窗口都是 1,050,000；其中两个 astra 与 6.2-sol 另标了输入上限 922,000，
+    #  即能塞进 prompt 的不到整个窗口。这一格同理按压缩预算填：输入超 272K 整单
+    #  input/缓存 2x、output 1.5x，272K / 0.7 ≈ 388K，压缩阈值卡在悬崖之下。
+    #  真要放开也别填满窗口：astra / sol 的上限是 922,000（XIAOYU_CONTEXT_LIMIT）。
+    #  数字出处：各型号官方模型页，2026-12-31 核对。
     ("gpt-6", 388_000),
 )
 FALLBACK_CONTEXT_LIMIT = 180_000
