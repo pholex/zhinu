@@ -194,6 +194,30 @@ class PipelineTest(ReviewCase):
         self.assertEqual(len(result.errors), 1)
         self.assertIn("bad 查找失败", result.errors[0])
 
+    def test_layer_comes_from_the_check_and_only_for_holding_items(self) -> None:
+        """落点由看得到原文的复核一步给；没成立的条目不标，认不出的值不照抄。"""
+        found = [finding(2, "把收信改成半小时一次"), finding(6, "修改了哪里？"), finding(8, "好，提交吧")]
+        result = self.run_review(found, [
+            {"id": 1, "verdict": "holds", "reason": "r", "layer": "check"},
+            {"id": 2, "verdict": "holds", "reason": "r", "layer": "重写一遍"},
+            {"id": 3, "verdict": "fails", "reason": "r", "layer": "design"},
+        ])
+        self.assertEqual([item.layer for item in result.findings], ["check", "", ""])
+        text = sr.render(result, model="m", created="now")
+        self.assertEqual(text.count("  - 落点："), 1)
+        self.assertIn(f"  - 落点：{sr.LAYERS['check']}", text)
+        self.assertIn(f"{sr.LAYERS['check']} 1", text)
+
+    def test_check_prompt_offers_every_layer(self) -> None:
+        for key in sr.LAYERS:
+            self.assertIn(f"{key}=", sr.CHECK)
+
+    def test_items_that_can_be_fixed_for_good_come_first(self) -> None:
+        def item(problem: str, layer: str) -> sr.Finding:
+            return sr.Finding("a", 1, "q", "guess", problem, "s", "holds", "r", layer)
+        ranked = sr.recurring([item("无", ""), item("人", "human"), item("改", "design"), item("写", "instruction")])
+        self.assertEqual([entry.problem for entry in ranked[0][2]], ["改", "写", "人", "无"])
+
     def test_recurring_counts_sessions_not_items(self) -> None:
         def item(session: str, category: str) -> sr.Finding:
             return sr.Finding(session, 1, "q", category, "p", "s", "holds", "r")

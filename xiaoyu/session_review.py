@@ -41,6 +41,20 @@ CATEGORIES = {
     "other": "其他",
 }
 VERDICTS = {"holds": "成立", "unsure": "存疑", "fails": "不成立"}
+#  问题该在哪一层解决，按能否根治从前往后排：越靠前越不依赖模型下次还记得照做。
+#  只给成立的条目标，由复核一步给——它看得到助手当时做了什么，第一步只看得到用户的话
+LAYERS = {
+    "design": "改工具或默认行为",
+    "check": "加自动检查",
+    "instruction": "写进提示词、技能或项目说明",
+    "human": "靠人当场把关",
+}
+_LAYER_HELP = {
+    "design": "改工具或默认行为，让这类问题不会再出现",
+    "check": "加一条自动检查来拦，比如测试、钩子、护栏",
+    "instruction": "写进提示词、技能或项目说明，靠助手照着做",
+    "human": "以上都管不住，只能靠人当场把关",
+}
 
 MIN_USER_MESSAGES = 3
 WORKERS = 4
@@ -86,8 +100,10 @@ CHECK = (
     "助手照用户的明确指示办的；\n"
     "- unsure：要看工具输出或更早的内容才能判断，这里看不到。\n"
     "reason 用一句话写依据，引用具体行号。拿不准就用 unsure，不要凑成 holds。\n"
+    "判为 holds 的条目再给 layer，说明这类问题该在哪一层解决，从前往后选第一个确实管得住的："
+    + "；".join(f"{key}={_LAYER_HELP[key]}" for key in LAYERS) + "。拿不准就往后选。\n"
     '只输出一个 JSON 对象，不要代码块：{"verdicts": [{"id": 编号, "verdict": "三选一", '
-    '"reason": "一句话"}]}'
+    '"reason": "一句话", "layer": "仅 holds 时给"}]}'
 )
 
 
@@ -273,6 +289,7 @@ class Finding:
     suggestion: str
     verdict: str = "unsure"
     reason: str = "没有得到复核结论"
+    layer: str = ""  # LAYERS 的键；只有成立的条目才有，模型没给或给错就留空
 
 
 @dataclass
@@ -403,6 +420,9 @@ def apply_verdicts(findings: list[Finding], content: str) -> None:
         if isinstance(verdict, str) and verdict in VERDICTS:
             findings[number - 1].verdict = verdict
             findings[number - 1].reason = _line(item.get("reason")) or "（没有给出理由）"
+            layer = item.get("layer")
+            findings[number - 1].layer = (
+                layer if verdict == "holds" and isinstance(layer, str) and layer in LAYERS else "")
 
 
 def review(materials: list[Material], ask: Ask, progress: Callable[[str], None] = lambda text: None) -> Review:
@@ -441,13 +461,22 @@ def review(materials: list[Material], ask: Ask, progress: Callable[[str], None] 
 
 
 def recurring(findings: list[Finding]) -> list[tuple[str, int, list[Finding]]]:
-    """成立的条目按类归拢，出现在越多场会话里越靠前。"""
+    """成立的条目按类归拢，出现在越多场会话里越靠前；同一类里能根治的排前面。"""
+    order = {key: index for index, key in enumerate(LAYERS)}
     groups: dict[str, list[Finding]] = {}
     for item in findings:
         if item.verdict == "holds":
             groups.setdefault(item.category, []).append(item)
+    for items in groups.values():
+        items.sort(key=lambda item: order.get(item.layer, len(order)))
     ranked = [(key, len({item.session_id for item in items}), items) for key, items in groups.items()]
     return sorted(ranked, key=lambda entry: (-entry[1], -len(entry[2]), list(CATEGORIES).index(entry[0])))
+
+
+def layer_counts(findings: list[Finding]) -> list[tuple[str, int]]:
+    """成立且标了落点的条目，各层有几条；一条都没标就是空表。"""
+    counts = [(key, sum(item.verdict == "holds" and item.layer == key for item in findings)) for key in LAYERS]
+    return counts if any(count for _, count in counts) else []
 
 
 def render(result: Review, *, model: str, created: str) -> str:
@@ -460,11 +489,17 @@ def render(result: Review, *, model: str, created: str) -> str:
         "复核也是模型做的，动手改之前请自己看一眼原会话：`xiaoyu sessions inspect <会话> --all --raw`。",
         "只出现在一场里的问题多半是偶然，先别为它加规则。",
     ]
+    layers = layer_counts(result.findings)
+    if layers:
+        out += ["", "成立的条目该落在哪一层（越靠前越能根治）："
+                + "，".join(f"{LAYERS[key]} {count}" for key, count in layers) + "。"]
 
     def entry(item: Finding) -> list[str]:
         rows = [f"- [ ] {item.problem}", f"  - 原话：{item.quote}", f"  - 复核：{item.reason}"]
         if item.suggestion and item.verdict != "fails":
             rows.append(f"  - 建议：{item.suggestion}")
+        if item.layer:
+            rows.append(f"  - 落点：{LAYERS[item.layer]}")
         return [*rows, f"  - 出处：`{item.session_id}` L{item.line}"]
 
     for key, sessions, items in recurring(result.findings):
