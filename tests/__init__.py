@@ -27,6 +27,11 @@ _tempdirs._sweep_started = True
 
 #  新版本提示会联网查 PyPI、往配置目录写缓存：用例一律关着跑，测它的用例自己开
 os.environ["XIAOYU_UPDATE_CHECK"] = "0"
+#  走 cli.main 的用例会真的 load_dotenv：测试从仓库根跑，当前目录与仓库根的 .env 就是
+#  开发者的真配置，读进 os.environ 后没人还原，后面没清空环境的用例跟着红（本机配了
+#  引用钥匙串的网关时，一个只想测输出上限的用例报「API key 未设置」）。指到一个不存在
+#  的文件，自动发现整个关掉；测发现顺序的用例自己 pop 掉它，并把仓库根指到临时目录
+os.environ["XIAOYU_ENV_FILE"] = os.path.join(_isolated.name, "没有这个文件.env")
 #  开发机上为日常使用设的技能停用清单不该漏进测试：扫描结果会少东西
 os.environ.pop("XIAOYU_SKILLS_DISABLED", None)
 

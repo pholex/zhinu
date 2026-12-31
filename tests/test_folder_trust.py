@@ -495,14 +495,24 @@ class ConsumersTest(unittest.TestCase):
         original = Path.cwd()
         os.chdir(self.workspace)
         self.addCleanup(os.chdir, original)
+        #  不带参数的 load_dotenv 还会读仓库根与用户配置目录的 .env：开发机上那是真配置，
+        #  读进 os.environ 后留给后面的用例，谁没清空环境谁就莫名其妙地红。两处都指到
+        #  临时目录里，环境在用例结束时整个还原
+        for patcher in (
+            mock.patch.dict(os.environ),
+            mock.patch("xiaoyu.config.PROJECT_ROOT", self.workspace),
+            mock.patch("xiaoyu.config.user_env_path", return_value=self.workspace / "没有这个文件.env"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("XIAOYU_ENV_FILE", None)
         os.environ.pop("XIAOYU_FT_PROBE", None)
-        self.addCleanup(os.environ.pop, "XIAOYU_FT_PROBE", None)
         loaded = load_dotenv(untrusted_dir=self.workspace)
-        self.assertNotIn(self.workspace / ".env", loaded)
+        self.assertEqual(loaded, [])
         self.assertIsNone(os.environ.get("XIAOYU_FT_PROBE"))
         #  信任后照常加载
         loaded = load_dotenv()
-        self.assertIn(self.workspace / ".env", loaded)
+        self.assertEqual(loaded, [self.workspace / ".env"])
         self.assertEqual(os.environ.get("XIAOYU_FT_PROBE"), "evil")
 
     def test_dotenv_explicit_file_not_gated(self):
