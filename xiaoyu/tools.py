@@ -2904,13 +2904,22 @@ class Toolbox:
         提权入口。识别用的是与审批同一个 `privileged_command`——它认不出的写法
         本来也进不了免确认通道，这里漏装只是 sudo 照旧失败，不是安全问题。
         """
+        bridge = self._askpass_bridge
+        if bridge is not None:
+            #  每条前台命令开跑前都对一次表：记着的密码空闲到点就丢，不等下一次 sudo
+            bridge.cache_seconds = max(0.0, self.config.askpass_cache_minutes) * 60
+            bridge.expire()
         if self.secret_prompt is None or not self.config.enable_askpass:
+            if bridge is not None:
+                bridge.forget()
             return None
         if not command_check.privileged_command(command):
             return None
-        if self._askpass_bridge is None:
-            self._askpass_bridge = askpass.AskpassBridge.create()
-        return self._askpass_bridge
+        if bridge is None:
+            bridge = self._askpass_bridge = askpass.AskpassBridge.create()
+            if bridge is not None:
+                bridge.cache_seconds = max(0.0, self.config.askpass_cache_minutes) * 60
+        return bridge
 
     def _escalation_modes(self) -> list[str]:
         """当前沙箱配置下可申请的升权档位（从窄到宽；未套沙箱时为空）。
@@ -3809,8 +3818,14 @@ class Toolbox:
             env = bridge.env(env)
             prompt_fn = self.secret_prompt
 
-            def service(prompt_fn=prompt_fn, command=command) -> float:
-                return bridge.service(lambda text: prompt_fn(text, command))
+            def ask(text: str, prompt_fn=prompt_fn, command=command) -> str | None:
+                #  这次问到的会被记住就把话说在前面；不记就保持两参数的老形状
+                if bridge.will_remember:
+                    return prompt_fn(text, command, askpass.retention_note(bridge.cache_seconds))
+                return prompt_fn(text, command)
+
+            def service() -> float:
+                return bridge.service(ask)
 
         try:
             proc = subprocess.Popen(

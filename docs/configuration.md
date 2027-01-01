@@ -299,7 +299,8 @@ XIAOYU_BEDROCK_REGION=us-east-1
 | `XIAOYU_SANDBOX` | 开 | bash 的内核级沙箱（macOS Seatbelt / Linux bubblewrap） |
 | `XIAOYU_SANDBOX_NETWORK` | 开 | 沙箱内是否允许联网（`0` = 断网） |
 | `XIAOYU_SANDBOX_WRITABLE` | — | 追加可写根目录，冒号分隔 |
-| `XIAOYU_ENABLE_ASKPASS` | 开 | bash 里的 `sudo` 要密码时在界面里向你要（TUI 遮罩输入框 / 明文 REPL 的 getpass），密码只交给 sudo、不记录。只在有人值守的交互模式生效；`0` = 关，sudo 照旧因为没有终端而失败。沙箱里 setuid 程序起不来，所以实际要配合 `danger-full-access` 升权（会问你）或 `XIAOYU_SANDBOX=0` |
+| `XIAOYU_ENABLE_ASKPASS` | 开 | bash 里的 `sudo` 要密码时在界面里向你要（TUI 遮罩输入框 / 明文 REPL 的 getpass），密码只交给 sudo、不落盘、不进会话记录。只在有人值守的交互模式生效；`0` = 关，sudo 照旧因为没有终端而失败。沙箱里 setuid 程序起不来，所以实际要配合 `danger-full-access` 升权（会问你）或 `XIAOYU_SANDBOX=0` |
+| `XIAOYU_ASKPASS_CACHE_MINUTES` | `15` | 敲过一次的 sudo 密码在小羽进程内存里记多少分钟：空闲计时，每用一次续一次，期间 sudo 再要密码不再问你（对应终端里 sudo 验证一次几分钟内不再问；想和 sudo 默认一致就设 `5`）。只答给 sudo 亲自起的密码程序，不落盘，退出即清；密码被 sudo 拒绝就作废重问。`0` = 不记，每条 sudo 都问 |
 | `XIAOYU_SUGGESTIONS` | 开 | 轮末让辅助模型（`XIAOYU_SUMMARY_MODEL`）从本轮一问一答里提最多 3 条「接着问」：回答下方打一行 ① ② ③，输入行空着时灰字浮现第一条、→ 接受，敲几个字可按前缀选中其它条；TUI 和明文交互都可输入对应编号 `1` / `2` / `3` 后回车发送，发送前会回显选中的正文。无对应建议的数字按原文发送，新一轮或本地命令会清除旧建议。后台算、1 到 2 秒后到，你已开始打字就不插话；建议不会自动发送。只在交互模式生效，`0` = 关；一次性模式默认不做，`-p --suggestions` 才带（json 的 `suggestions` 字段 / text 的 stderr） |
 | `XIAOYU_GOAL_JUDGE` | 关 | 验收目标（`/goal`、`--goal`）的独立核对：模型自查后再收尾时，让辅助模型（`XIAOYU_SUMMARY_MODEL`，不可用时回退主模型）对着本轮的执行记录判一次——已达成 / 未达成 / 证据不足，结论和理由打在回答下方。判未达成或证据不足会顶回去一次，模型再收尾时判第二次，那次只告知不再顶；辅助模型得不出合格结论时按模型自己的核对收尾并明说。只在设了目标时发生；判过已达成、之后没改动现场的轮次不重判。`1` = 开。每次核对多发一次请求，材料含本轮的用户输入、工具参数与输出摘录、最终回复，发往辅助模型所在的那一家；记录只含本轮，更早轮次做过的事需要模型在本轮重新查证 |
 | `XIAOYU_ENABLE_USER_INSTRUCTIONS` | 开 | 交互式终端会话开场载入你的全局指令文件：用户配置目录下的 `AGENTS.md`（macOS / Linux 是 `~/.config/xiaoyu/AGENTS.md`，跟随 `XDG_CONFIG_HOME`；Windows 是 `%APPDATA%\xiaoyu\AGENTS.md`），见[全局指令文件](durable-work-memory.md#全局指令文件)。上限 8,000 字，超出的截掉并在开场说明。没有这个文件就什么都不载入。不带给子 agent；`-p`、wire、ACP、serve 与 SDK 一律不载。`0` = 关 |

@@ -110,6 +110,193 @@ class TestBridge(unittest.TestCase):
 
 
 @unittest.skipUnless(POSIX, "askpass 只在 posix 上有（Windows 没有 sudo）")
+class TestCache(unittest.TestCase):
+    """记住密码：只答给 sudo 亲自起的 helper，空闲到点就丢，被拒就重问。
+
+    真 sudo 不进测试：要"这次请求来自 sudo"就把 `sudo_requester` 换成替身；
+    不换的用例里 helper 是测试自己起的——正好是"不是 sudo"的那种连接。
+    """
+
+    def setUp(self) -> None:
+        bridge = askpass.AskpassBridge.create()
+        self.assertIsNotNone(bridge, "本机建不起 unix socket 通道")
+        self.bridge = bridge
+        self.bridge.cache_seconds = 900.0
+        self.addCleanup(self.bridge.close)
+        self.asked: list[str] = []
+        self.answer: str | None = "hunter2"
+
+    def _prompt(self, text: str) -> str | None:
+        self.asked.append(text)
+        return self.answer
+
+    def _sudo_asks(self, sudo_pid: int | None = None) -> bytes:
+        """扮演一次 sudo 起 helper；sudo_pid 给了就让通道认它是 sudo 亲自起的。"""
+        from unittest import mock
+
+        proc = subprocess.Popen(
+            [self.bridge.helper, "Password:"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+        if sudo_pid is None:
+            _drive(self.bridge, proc, self._prompt)
+        else:
+            with mock.patch.object(askpass, "sudo_requester", return_value=sudo_pid):
+                _drive(self.bridge, proc, self._prompt)
+        out, _err = proc.communicate(timeout=5)
+        return out
+
+    def test_second_sudo_is_answered_without_asking(self) -> None:
+        self.assertEqual(self._sudo_asks(sudo_pid=101), b"hunter2\n")
+        self.assertEqual(self._sudo_asks(sudo_pid=102), b"hunter2\n")
+        self.assertEqual(self._sudo_asks(sudo_pid=103), b"hunter2\n")
+        self.assertEqual(len(self.asked), 1, "记住之后不该再问")
+
+    def test_request_not_from_sudo_never_gets_the_remembered_password(self) -> None:
+        """记着密码时，不是 sudo 起的连接（沙箱里的命令直接跑 helper）只换来一个密码框。"""
+        self._sudo_asks(sudo_pid=101)
+        self.assertTrue(self.bridge.remembering)
+        self.answer = None  # 用户看到来历不明的密码框，取消
+        self.assertEqual(self._sudo_asks(), b"")
+        self.assertEqual(len(self.asked), 2)
+        self.assertTrue(self.bridge.remembering, "别人来问不该把记着的冲掉")
+
+    def test_answer_to_a_request_not_from_sudo_is_not_remembered(self) -> None:
+        self.assertEqual(self._sudo_asks(), b"hunter2\n")
+        self.assertFalse(self.bridge.remembering)
+        self.assertEqual(self._sudo_asks(), b"hunter2\n")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_same_sudo_asking_again_means_rejected_so_ask_afresh(self) -> None:
+        """sudo 密码错了会在同一个进程里再要一次：记着的那份作废，重新问人。"""
+        self.answer = "typo"
+        self._sudo_asks(sudo_pid=101)
+        self.answer = "hunter2"
+        self.assertEqual(self._sudo_asks(sudo_pid=101), b"hunter2\n")
+        self.assertEqual(len(self.asked), 2)
+        #  改对之后的这份照常记住
+        self.assertEqual(self._sudo_asks(sudo_pid=102), b"hunter2\n")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_remembered_password_rejected_later_is_dropped(self) -> None:
+        """记着的密码后来不对了（用户改过密码）：答出去被拒，同一个 sudo 再来就重问。"""
+        self._sudo_asks(sudo_pid=101)
+        self._sudo_asks(sudo_pid=102)  # 用缓存答的
+        self.answer = "new-password"
+        self.assertEqual(self._sudo_asks(sudo_pid=102), b"new-password\n")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_idle_expiry_and_renewal_on_use(self) -> None:
+        self._sudo_asks(sudo_pid=101)
+        #  空闲 14 分钟后用一次：续期
+        self.bridge._used_at -= 840
+        self._sudo_asks(sudo_pid=102)
+        self.assertEqual(len(self.asked), 1)
+        self.assertLess(time.monotonic() - self.bridge._used_at, 60, "用一次该续一次")
+        #  再空闲满 15 分钟：到点就丢，不等下一次 sudo
+        self.bridge._used_at -= 900
+        self.bridge.expire()
+        self.assertFalse(self.bridge.remembering)
+        self._sudo_asks(sudo_pid=103)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_expired_password_is_not_served_even_without_expire_call(self) -> None:
+        self._sudo_asks(sudo_pid=101)
+        self.bridge._used_at -= 901
+        self._sudo_asks(sudo_pid=102)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_zero_means_ask_every_time(self) -> None:
+        self.bridge.cache_seconds = 0.0
+        self._sudo_asks(sudo_pid=101)
+        self._sudo_asks(sudo_pid=102)
+        self.assertEqual(len(self.asked), 2)
+        self.assertFalse(self.bridge.remembering)
+
+    def test_cancel_remembers_nothing(self) -> None:
+        self.answer = None
+        self.assertEqual(self._sudo_asks(sudo_pid=101), b"")
+        self.assertFalse(self.bridge.remembering)
+
+    def test_forget_wipes_in_place_and_close_forgets(self) -> None:
+        self._sudo_asks(sudo_pid=101)
+        held = self.bridge._secret
+        self.assertEqual(bytes(held), b"hunter2")
+        self.bridge.close()
+        self.assertFalse(self.bridge.remembering)
+        self.assertEqual(bytes(held), b"\x00" * 7, "丢的时候该就地抹零")
+
+    def test_will_remember_tells_the_front_the_truth(self) -> None:
+        seen: list[bool] = []
+        self._prompt = lambda _text: seen.append(self.bridge.will_remember) or "p"  # type: ignore[method-assign]
+        self._sudo_asks()
+        self._sudo_asks(sudo_pid=101)
+        self.assertEqual(seen, [False, True])
+        self.assertFalse(self.bridge.will_remember)
+
+    def test_process_lookup_reads_parent_and_name(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.kill)
+        facts = askpass._process(proc.pid)
+        self.assertIsNotNone(facts)
+        self.assertEqual(facts.ppid, os.getpid())
+        if os.geteuid():
+            self.assertNotIn(0, facts.uids)
+        self.assertIsNone(askpass._process(2**22 + 12345), "不存在的进程查不到")
+
+    def test_real_check_rejects_a_helper_we_started_ourselves(self) -> None:
+        """不换替身走真实判定：对端 pid 取得到，它的父进程是测试自己，不是 sudo。"""
+        from unittest import mock
+
+        peers: list[int | None] = []
+        verdicts: list[int | None] = []
+        real_peer, real_check = askpass._peer_pid, askpass.sudo_requester
+
+        def spy_peer(conn):
+            peers.append(real_peer(conn))
+            return peers[-1]
+
+        def spy_check(conn):
+            verdicts.append(real_check(conn))
+            return verdicts[-1]
+
+        proc = subprocess.Popen(
+            [self.bridge.helper, "Password:"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+        with mock.patch.object(askpass, "_peer_pid", spy_peer), mock.patch.object(
+            askpass, "sudo_requester", spy_check
+        ):
+            _drive(self.bridge, proc, self._prompt)
+        proc.communicate(timeout=5)
+        self.assertEqual(verdicts, [None])
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
+            self.assertEqual(peers, [proc.pid], "helper 经 /bin/sh exec 成解释器，pid 不变")
+
+    def test_parent_must_be_named_sudo_and_hold_root(self) -> None:
+        from unittest import mock
+
+        def check(parent: askpass._Process) -> int | None:
+            table = {50: askpass._Process(40, frozenset({501}), "python3"), 40: parent}
+            with mock.patch.object(askpass, "_peer_pid", return_value=50), mock.patch.object(
+                askpass, "_process", side_effect=table.get
+            ):
+                return askpass.sudo_requester(mock.Mock())
+
+        self.assertEqual(check(askpass._Process(1, frozenset({0}), "sudo")), 40)
+        self.assertEqual(check(askpass._Process(1, frozenset({501, 0}), "/usr/bin/sudo")), 40)
+        #  沙箱里起不来 root 身份的 sudo、同名的普通程序、带 root 身份的别的程序：都不算
+        self.assertIsNone(check(askpass._Process(1, frozenset({501}), "sudo")))
+        self.assertIsNone(check(askpass._Process(1, frozenset({0}), "login")))
+        self.assertIsNone(check(askpass._Process(1, frozenset({0}), "/tmp/notsudo")))
+
+
+@unittest.skipUnless(POSIX, "askpass 只在 posix 上有（Windows 没有 sudo）")
 class TestBashWiring(unittest.TestCase):
     """bash 工具只在"有人能问 + 开关开着 + 命令里有提权入口"时装通道。"""
 
@@ -199,6 +386,61 @@ class TestBashWiring(unittest.TestCase):
             result = self.box.run("task_output", {"task_ids": [match.group(1)], "timeout": 10})
         self.assertIn("askpass=unset", result)
         self.assertEqual(self.prompts, [])
+
+    def test_remembered_across_bash_calls_and_front_is_told(self) -> None:
+        """同一场会话里第二条 sudo 不再问；第一次问的时候把"会记多久"告诉用户。"""
+        from unittest import mock
+
+        notes: list[tuple[str, ...]] = []
+
+        def prompt(text: str, command: str, *note: str) -> str | None:
+            notes.append(note)
+            return "hunter2"
+
+        self.box.secret_prompt = prompt
+        pids = iter(range(500, 600))
+        with mock.patch.dict(os.environ, self._env_without_display(), clear=True), mock.patch.object(
+            askpass, "sudo_requester", side_effect=lambda _conn: next(pids)
+        ):
+            first = self.box.run("bash", {"command": self.PRIVILEGED})
+            second = self.box.run("bash", {"command": self.PRIVILEGED})
+            self.assertIn("hunter2", first)
+            self.assertIn("hunter2", second)
+            self.assertEqual(len(notes), 1, "第二条不该再问")
+            self.assertEqual(len(notes[0]), 1)
+            self.assertIn("15 分钟", notes[0][0])
+            #  空闲到点：下一条命令开跑前就丢（哪怕它不是 sudo）
+            self.box._askpass_bridge._used_at -= 15 * 60
+            self.box.run("bash", {"command": self.PLAIN})
+            self.assertFalse(self.box._askpass_bridge.remembering)
+            self.box.run("bash", {"command": self.PRIVILEGED})
+            self.assertEqual(len(notes), 2)
+            #  会话中途把通道关掉：记着的一并丢
+            self.config.enable_askpass = False
+            self.box.run("bash", {"command": self.PLAIN})
+            self.assertFalse(self.box._askpass_bridge.remembering)
+
+    def test_not_remembered_keeps_two_argument_prompt(self) -> None:
+        """这次不会记住（请求不是 sudo 起的）：不说"会记住"，前端照旧只收两个参数。"""
+        from unittest import mock
+
+        self.box.secret_prompt = self._prompt
+        with mock.patch.dict(os.environ, self._env_without_display(), clear=True):
+            self.box.run("bash", {"command": self.PRIVILEGED})
+            self.box.run("bash", {"command": self.PRIVILEGED})
+        self.assertEqual(len(self.prompts), 2)
+
+    def test_cache_minutes_env(self) -> None:
+        from unittest import mock
+
+        workspace = Path(self.tmp.name)
+        self.assertEqual(Config.from_env(workspace).askpass_cache_minutes, 15.0)
+        with mock.patch.dict(os.environ, {"XIAOYU_ASKPASS_CACHE_MINUTES": "5"}):
+            self.assertEqual(Config.from_env(workspace).askpass_cache_minutes, 5.0)
+        with mock.patch.dict(os.environ, {"XIAOYU_ASKPASS_CACHE_MINUTES": "0"}):
+            self.assertEqual(Config.from_env(workspace).askpass_cache_minutes, 0.0)
+        with mock.patch.dict(os.environ, {"XIAOYU_ASKPASS_CACHE_MINUTES": "-3"}):
+            self.assertEqual(Config.from_env(workspace).askpass_cache_minutes, 15.0)
 
     def test_config_env_switch(self) -> None:
         from unittest import mock

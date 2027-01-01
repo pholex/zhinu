@@ -107,6 +107,7 @@ class E2ECase(unittest.TestCase):
             "XIAOYU_SANDBOX": "0",
             #  sudo 密码通道只在交互前端生效，e2e 没有前端；关掉以免哪天漂移
             "XIAOYU_ENABLE_ASKPASS": "0",
+            "XIAOYU_ASKPASS_CACHE_MINUTES": "0",
             #  轮末「接着问」是多发给辅助模型的一次请求，脚本化 provider 没给它排脚本
             "XIAOYU_SUGGESTIONS": "0",
             #  验收目标的独立核对同样是多发给辅助模型的请求，脚本里没有它的份
