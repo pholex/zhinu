@@ -3268,8 +3268,9 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
             if self._poller is not None:
                 self._poller.resume()
 
-    def secret_prompt(self, prompt: str, command: str) -> str | None:
+    def secret_prompt(self, prompt: str, command: str, note: str = "") -> str | None:
         """sudo 要密码（askpass 通道，见 askpass.py）：遮罩输入一行。
+        note 是这次会被记住多久的说明（不记就为空）。
 
         与 ask 同一纪律：停插话线程、收 spinner。密码只回给 sudo，不回显、不进
         会话记录、不打进 scrollback；Esc / Ctrl-C / EOF = 取消，这次 sudo 失败。
@@ -3282,7 +3283,7 @@ Text.assemble((USER_MARK, "text.accent"), (shown, ""), ("▏", ""), (hint, "text
             self.console.print(
                 Text(
                     f"sudo 要密码（{prompt or 'Password:'}），正在跑：{ui.strip_controls(command)[:120]}"
-                    "——密码只交给 sudo，不记录；Esc 取消",
+                    f"——密码只交给 sudo，不落盘、不进会话记录{'；' + note if note else ''}；Esc 取消",
                     style="text.secondary",
                 )
             )

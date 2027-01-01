@@ -232,6 +232,7 @@ _NUMERIC_ENV: dict[str, tuple[type, float | None, float | None, str]] = {
     "XIAOYU_MAX_OUTPUT_TOKENS": (int, 1, None, "单位是 token，正整数"),
     "XIAOYU_KEEP_RECENT": (int, 1, None, "至少保留 1 条"),
     "XIAOYU_IDLE_TRIM_MINUTES": (float, 0, None, "单位是分钟，不能为负；0 关闭"),
+    "XIAOYU_ASKPASS_CACHE_MINUTES": (float, 0, None, "单位是分钟，不能为负；0 = 每次都问"),
     "XIAOYU_COMPACT_AT": (float, 0.05, 1.0, "是占窗口的比例，取 0.05~1（0.7 即 70%）"),
     "XIAOYU_BUDGET_TOKENS": (int, 0, None, "不能为负"),
     "XIAOYU_TURN_EXTENSION": (float, 0, None, "不能为负"),
@@ -472,6 +473,9 @@ class Config:
     #  bash 里的 sudo 要密码时，是否在界面里向用户要（askpass 通道，见 askpass.py）。
     #  只在有人值守的交互前端生效；关掉 = sudo 照旧因为没有终端而失败。
     enable_askpass: bool = True
+    #  sudo 密码在本进程内存里记多久（分钟，空闲计时、每次使用续期；0 = 不记，
+    #  每条 sudo 都问）。只答给 sudo 亲自起的 helper，不落盘（见 askpass.py）。
+    askpass_cache_minutes: float = 15.0
     #  轮末用辅助模型提几条「接着问」建议（见 suggest.py）。只在交互前端生效：
     #  一次性模式没有下一问，白花一次请求（要的话 -p 加 --suggestions）。
     suggestions: bool = True
@@ -768,6 +772,8 @@ class Config:
             cfg.enable_memory = flag.strip().lower() not in ("0", "false", "no", "off")
         if (flag := os.environ.get("XIAOYU_ENABLE_ASKPASS")) is not None:
             cfg.enable_askpass = flag.strip().lower() not in ("0", "false", "no", "off")
+        if (minutes := env_number("XIAOYU_ASKPASS_CACHE_MINUTES")) is not None:
+            cfg.askpass_cache_minutes = float(minutes)
         if (flag := os.environ.get("XIAOYU_HARDLINE")) is not None:
             cfg.hardline = flag.strip().lower() not in ("0", "false", "no", "off")
         if (flag := os.environ.get("XIAOYU_SEARCH_SENSITIVE")) is not None:

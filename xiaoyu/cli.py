@@ -2714,10 +2714,11 @@ def ask_one_text(item: dict[str, Any], position: str = "") -> str | None:
     return answer
 
 
-def text_secret_prompt(prompt: str, command: str) -> str | None:
+def text_secret_prompt(prompt: str, command: str, note: str = "") -> str | None:
     """明文 REPL 的 sudo 密码通道（见 askpass.py）：getpass 直接读终端、不回显。
 
     密码只回给 sudo，不进会话记录；Ctrl-C / EOF = 取消，这次 sudo 失败。
+    note 是这次会被记住多久的说明（不记就为空）。
     """
     import getpass
 
@@ -2726,7 +2727,7 @@ def text_secret_prompt(prompt: str, command: str) -> str | None:
         print(
             ui.secondary(
                 f"sudo 要密码（{prompt or 'Password:'}），正在跑：{ui.strip_controls(command)[:120]}"
-                "——密码只交给 sudo，不记录；Ctrl-C 取消"
+                f"——密码只交给 sudo，不落盘、不进会话记录{'；' + note if note else ''}；Ctrl-C 取消"
             ),
             file=sys.stderr,
         )
