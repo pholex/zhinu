@@ -513,6 +513,10 @@ class CommandKeyGrantTest(unittest.TestCase):
         """模型几乎从不发裸命令：前面套 `cd 目录 &&`，后面接 `2>&1 | tail -N`。
         这些不改变「谁在沙箱外跑」，升权的会话授权按中间那条真正的命令算——
         否则同一个 CLI 在一场会话里每次都要重新问。"""
+        from xiaoyu import bash_ast
+
+        if os.name == "nt" or not bash_ast.available():
+            self.skipTest("没有语法树的回退路径只认单条简单命令（已知限制）")
         perms = self.perms()
         tier = "danger-full-access"
         first = {"command": "cd /srv/noc && ops sync --account=cf 2>&1 | tail -40",

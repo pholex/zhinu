@@ -39,11 +39,16 @@ class ResolveAddedDirsTest(unittest.TestCase):
         self.assertEqual(self.resolve(), ())
 
     def test_directory_is_made_absolute_and_listed_once(self):
-        relative = os.path.relpath(self.other, Path.cwd())
+        #  相对路径从临时目录里起算：Windows 上临时目录与仓库常不在同一个盘符，
+        #  跨盘符算不出相对路径
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.other.parent)
+        relative = self.other.name
         self.assertEqual(self.resolve(str(self.other), relative, str(self.other) + "/"), (self.other,))
 
     def test_tilde_is_expanded(self):
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+        #  Windows 的 expanduser 读 USERPROFILE 而非 HOME，两个一起打
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             self.assertEqual(self.resolve("~/code/noc"), (self.other,))
 
     def test_workspace_itself_and_its_subfolders_add_nothing(self):
